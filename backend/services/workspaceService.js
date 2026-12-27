@@ -47,7 +47,7 @@ async function remove(pool, workspaceId) {
 
 async function listMembers(pool, workspaceId) {
   const r = await pool.query(
-    `SELECT m.user_id, u.email, m.role FROM workspace_members m
+    `SELECT m.user_id, u.email, u.name, u.avatar_color, m.role, m.capacity_hours FROM workspace_members m
      JOIN users u ON u.id = m.user_id WHERE m.workspace_id=$1 ORDER BY m.role`,
     [workspaceId]
   );
@@ -62,20 +62,40 @@ async function addMemberByEmail(pool, workspaceId, email, role) {
     throw e;
   }
   const userId = u.rows[0].id;
-  const safeRole = ['member', 'admin'].includes(role) ? role : 'member';
+  const safeRole = ['guest', 'member', 'admin'].includes(role) ? role : 'member';
   await pool.query(
     `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1,$2,$3)
-     ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+     ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role
+       WHERE workspace_members.role <> 'owner'`,
     [workspaceId, userId, safeRole]
   );
   return { user_id: userId, email: u.rows[0].email, role: safeRole };
 }
 
+// Offboarding: the person loses access to everything in the workspace, but their work stays.
+// Lists they owned pass to the workspace owner and their open items become unassigned.
 async function removeMember(pool, workspaceId, userId) {
-  await pool.query(
-    'DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2',
-    [workspaceId, userId]
-  );
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const mine = `SELECT l.id FROM lists l JOIN projects p ON p.id = l.project_id WHERE p.workspace_id = $1`;
+    await client.query(
+      `UPDATE lists SET user_id = (SELECT owner_id FROM workspaces WHERE id = $1) WHERE user_id = $2 AND id IN (${mine})`,
+      [workspaceId, userId]);
+    await client.query(`DELETE FROM list_shares WHERE user_id = $2 AND list_id IN (${mine})`, [workspaceId, userId]);
+    await client.query(
+      `UPDATE list_items SET assignee_id = NULL WHERE assignee_id = $2 AND NOT completed AND list_id IN (${mine})`,
+      [workspaceId, userId]);
+    await client.query('DELETE FROM automations WHERE workspace_id = $1 AND created_by = $2', [workspaceId, userId]);
+    await client.query('DELETE FROM notifications WHERE workspace_id = $1 AND user_id = $2', [workspaceId, userId]);
+    await client.query('DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2', [workspaceId, userId]);
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
 }
 
 // Provisioning for new users — Personal workspace + General project + owner membership (one txn).

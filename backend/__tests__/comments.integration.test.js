@@ -227,7 +227,8 @@ describe('Comments router (real DB)', () => {
         .post(`/api/items/${itemId}/comments`)
         .set('Authorization', `Bearer ${tokenFor(ownerId, OWNER)}`)
         .send({ body: 'emit test' });
-      expect(emit.list).toHaveBeenCalledTimes(1);
+      // One comment event, plus the item refresh that carries its new comment count.
+      expect(emit.list.mock.calls.map((c) => c[1])).toEqual([expect.stringMatching(/^comment-/), 'items']);
       const [calledListId, eventName] = emit.list.mock.calls[0];
       expect(calledListId).toBe(listId);
       expect(eventName).toBe(events.COMMENT_CREATED);
@@ -293,7 +294,8 @@ describe('Comments router (real DB)', () => {
         .delete(`/api/comments/${commentByOwner.id}`)
         .set('Authorization', `Bearer ${tokenFor(ownerId, OWNER)}`);
       expect(r.status).toBe(200);
-      expect(emit.list).toHaveBeenCalledTimes(1);
+      // One comment event, plus the item refresh that carries its new comment count.
+      expect(emit.list.mock.calls.map((c) => c[1])).toEqual([expect.stringMatching(/^comment-/), 'items']);
       const [calledListId, eventName, payload] = emit.list.mock.calls[0];
       expect(calledListId).toBe(listId);
       expect(eventName).toBe(events.COMMENT_DELETED);

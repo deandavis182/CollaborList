@@ -7,10 +7,10 @@ async function listForWorkspace(pool, workspaceId) {
   return r.rows;
 }
 
-async function create(pool, workspaceId, { name, color = null, wedding_date = null }) {
+async function create(pool, workspaceId, { name, color = null, wedding_date = null, icon = null }) {
   const r = await pool.query(
-    'INSERT INTO projects (workspace_id, name, color, wedding_date) VALUES ($1,$2,$3,$4) RETURNING *',
-    [workspaceId, name, color, wedding_date]);
+    'INSERT INTO projects (workspace_id, name, color, wedding_date, icon) VALUES ($1,$2,$3,$4,$5) RETURNING *',
+    [workspaceId, name, color, wedding_date, icon]);
   return r.rows[0];
 }
 
@@ -20,7 +20,7 @@ async function getWorkspaceIdForProject(pool, projectId) {
 }
 
 async function update(pool, projectId, fields) {
-  const allowed = ['name', 'color', 'wedding_date', 'archived', 'position'];
+  const allowed = ['name', 'color', 'wedding_date', 'archived', 'position', 'icon'];
   const sets = [], vals = [];
   for (const k of allowed) {
     if (k in fields && fields[k] !== undefined) {
@@ -38,8 +38,9 @@ async function update(pool, projectId, fields) {
   return r.rows[0];
 }
 
+// Lists go with their project. (The FK alone would leave them orphaned and unreachable.)
 async function remove(pool, projectId) {
-  await pool.query('DELETE FROM projects WHERE id=$1', [projectId]);
+  await pool.query('WITH gone AS (DELETE FROM lists WHERE project_id=$1) DELETE FROM projects WHERE id=$1', [projectId]);
 }
 
 module.exports = { listForWorkspace, create, getWorkspaceIdForProject, update, remove };

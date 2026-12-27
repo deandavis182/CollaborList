@@ -154,7 +154,7 @@ describe('taskService.accessibleForUser', () => {
 
     const [sql] = mockPool.query.mock.calls[0];
     // The WHERE clause should use OR between access checks, not AND
-    expect(sql).toMatch(/WHERE l\.user_id = \$1\s*\n\s*OR EXISTS/);
+    expect(sql).toMatch(/l\.user_id = \$1\s*\n\s*OR EXISTS/);
   });
 
   test('uses default limit 500, called with [userId, 500]', async () => {

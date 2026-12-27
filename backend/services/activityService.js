@@ -1,4 +1,5 @@
 'use strict';
+const { canViewListSql } = require('./access');
 
 /**
  * Record an activity event. `db` may be a pg Pool or a transaction client —
@@ -10,8 +11,11 @@
  */
 async function record(db, { workspaceId, projectId = null, actorId, verb, target = null, meta = {} }) {
   const r = await db.query(
-    `INSERT INTO activity (workspace_id, project_id, actor_id, verb, target, meta)
-     VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+    `INSERT INTO activity (workspace_id, project_id, actor_id, verb, target, meta, item_id, list_id)
+     VALUES ($1,$2,$3,$4,$5,$6,
+       ($5::jsonb->>'itemId')::int,
+       COALESCE(($5::jsonb->>'listId')::int, (SELECT list_id FROM list_items WHERE id = ($5::jsonb->>'itemId')::int)))
+     RETURNING *`,
     [workspaceId, projectId, actorId, verb, target, meta]
   );
   return r.rows[0];
@@ -25,14 +29,25 @@ async function record(db, { workspaceId, projectId = null, actorId, verb, target
  * @param {{ limit? }} opts
  * @returns {Array} activity rows with actor_email
  */
-async function listForWorkspace(pool, workspaceId, { limit = 50 } = {}) {
+async function listForWorkspace(pool, workspaceId, { limit = 50, viewerId = null, before = null } = {}) {
+  // With a viewer, hide entries about lists they cannot open (private lists).
+  const params = [workspaceId, limit];
+  let where = '';
+  if (viewerId != null) {
+    params.push(viewerId);
+    where += ` AND (a.list_id IS NULL OR EXISTS (SELECT 1 FROM lists l WHERE l.id = a.list_id AND ${canViewListSql('$3')}))`;
+  }
+  if (before != null) {
+    params.push(before);
+    where += ` AND a.id < $${params.length}`;
+  }
   const r = await pool.query(
     `SELECT a.*, u.email AS actor_email
      FROM activity a LEFT JOIN users u ON u.id = a.actor_id
-     WHERE a.workspace_id = $1
+     WHERE a.workspace_id = $1${where}
      ORDER BY a.created_at DESC, a.id DESC
      LIMIT $2`,
-    [workspaceId, limit]
+    params
   );
   return r.rows;
 }

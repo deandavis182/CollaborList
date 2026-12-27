@@ -16,8 +16,11 @@ module.exports = async function globalSetup() {
 
   try {
     // Dynamically require to avoid any server.js side-effects
+    const { ensureBaseSchema } = require('./db/baseSchema');
     const { runMigrations } = require('./db/migrations');
-    await runMigrations(pool);
+    await ensureBaseSchema(pool);
+    const failed = await runMigrations(pool);
+    if (failed.length) throw new Error(`migrations failed: ${failed.join(', ')}`);
     console.log('[globalSetup] Migrations applied.');
   } finally {
     await pool.end();
