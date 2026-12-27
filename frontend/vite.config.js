@@ -5,6 +5,8 @@ import { fileURLToPath } from 'url'
 import { VitePWA } from 'vite-plugin-pwa'
 import { pwaManifest } from './src/lib/pwaManifest.js'
 
+// Where the dev server sends API calls. The default is the Docker Compose service name.
+const API = process.env.API_URL || 'http://backend:3001'
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
 export default defineConfig({
@@ -17,7 +19,7 @@ export default defineConfig({
       registerType: 'autoUpdate',
       injectRegister: null, // we register manually in main.jsx
       manifest: pwaManifest,
-      injectManifest: { globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest}'] },
+      injectManifest: { globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest,woff2}'] },
       devOptions: { enabled: false },
     }),
   ],
@@ -26,11 +28,11 @@ export default defineConfig({
     host: true,
     proxy: {
       '/api': {
-        target: 'http://backend:3001',
+        target: API,
         changeOrigin: true
       },
       '/socket.io': {
-        target: 'http://backend:3001',
+        target: API,
         ws: true,
         changeOrigin: true
       }

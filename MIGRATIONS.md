@@ -1,106 +1,41 @@
-# Database Migration Strategy
+# Database migrations
 
-## The Dual-Track Approach
+The backend owns the schema. On every start it:
 
-We use a **dual-track system** to handle both fresh and existing deployments:
+1. creates the base tables if the database is empty (`backend/db/baseSchema.js`), then
+2. runs each migration in `backend/db/migrations.js` that is not yet in the `migrations` table.
 
-### Track 1: Fresh Deployments (database/*.sql files)
-- SQL files in `database/` folder run when PostgreSQL container initializes a **new** database
-- These create the complete, up-to-date schema from scratch
-- Files run in alphabetical order (01-init.sql, 02-add-users.sql, 03-add-notes.sql, etc.)
+New and existing databases go through the same steps, so there is one path to test. If a migration fails, the server stops with the error instead of running against a half-updated schema.
 
-### Track 2: Existing Deployments (backend migrations)
-- Migrations in `backend/server.js` run on **every** server startup
-- These update existing databases to match the latest schema
-- Only unapplied migrations run (tracked in `migrations` table)
+## Adding one
 
-## Why Both Tracks?
+Append to the array in `backend/db/migrations.js`:
 
-- **Fresh deployments** need the complete schema immediately (no migration history)
-- **Existing deployments** need incremental updates without data loss
-- Keeping both ensures consistency across all environments
-
-## Adding New Features (The Process)
-
-When adding a database change, you need **BOTH**:
-
-### 1. Create SQL file for fresh deployments
-```bash
-# Example: database/04-add-tags.sql
-\c listapp;
-
-CREATE TABLE IF NOT EXISTS tags (
-  id SERIAL PRIMARY KEY,
-  name VARCHAR(100) NOT NULL UNIQUE
-);
-```
-
-### 2. Add migration for existing deployments
 ```javascript
-// In backend/server.js migrations array:
 {
-  name: '002_add_tags_table',
-  sql: `CREATE TABLE IF NOT EXISTS tags (
-    id SERIAL PRIMARY KEY,
-    name VARCHAR(100) NOT NULL UNIQUE
-  )`
+  name: '019_add_something',
+  sql: `ALTER TABLE list_items ADD COLUMN IF NOT EXISTS something TEXT;`
 }
 ```
 
-### 3. Update docker-compose files
-Add the new SQL file to all docker-compose files:
-```yaml
-volumes:
-  - ./database/04-add-tags.sql:/docker-entrypoint-initdb.d/04-add-tags.sql
-```
+- Never edit or reorder a migration that has shipped. Add a new one.
+- Keep it safe to run twice (`IF NOT EXISTS`).
+- Prefer adding to changing or dropping, so the previous release still runs if you have to roll back.
+- `npm run test:integration` runs every migration against a real database.
 
-## Real Example: Notes Feature
-
-We added notes with:
-- `database/03-add-notes.sql` - for fresh deployments
-- Migration `001_add_notes_column` - for existing deployments
-
-Both contain the same change:
-```sql
-ALTER TABLE list_items ADD COLUMN IF NOT EXISTS notes TEXT
-```
-
-## Deployment Process
-
-Just run:
-```bash
-git pull && ./deploy-simple.sh
-```
-
-The system automatically:
-1. Applies SQL files if it's a fresh database
-2. Runs migrations if it's an existing database
-3. Keeps everything in sync
-
-## Best Practices
-
-1. **Always create both** - SQL file AND migration
-2. **Use IF NOT EXISTS** - Makes operations idempotent
-3. **Number sequentially** - 04-, 05-, etc. for SQL files; 002_, 003_, etc. for migrations
-4. **Test both paths** - Fresh install and upgrade from existing
-
-## Troubleshooting
+## Before deploying
 
 ```bash
-# Check applied migrations
-docker compose -f docker-compose.traefik.yml exec postgres psql -U listuser -d listapp -c "SELECT * FROM migrations;"
-
-# View migration logs
-docker compose -f docker-compose.traefik.yml logs backend | grep -i migration
-
-# Check table structure
-docker compose -f docker-compose.traefik.yml exec postgres psql -U listuser -d listapp -c "\d table_name"
+docker exec listapp-db pg_dump -U listuser listapp > backup-$(date +%Y%m%d-%H%M%S).sql
 ```
 
-## Benefits
+## Checking
 
-- **Zero downtime** - Migrations run on startup
-- **No manual intervention** - Just deploy
-- **Consistent schema** - Fresh and existing deployments match
-- **Safe rollback** - Failed migrations don't crash the server
-- **Team-friendly** - Everyone gets the same database automatically
+```bash
+docker exec listapp-db psql -U listuser -d listapp -c "SELECT * FROM migrations ORDER BY applied_at;"
+docker logs listapp-backend | grep -i migration
+```
+
+## What version 3 changed
+
+`016` to `018` only add tables and columns, and give each list that had no project a home: it moves to its owner's General project and stays private.

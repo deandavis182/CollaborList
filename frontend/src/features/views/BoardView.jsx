@@ -1,332 +1,70 @@
-/**
- * BoardView — Kanban lens with @dnd-kit drag-and-drop.
- *
- * PURE lens — no data fetching. Handlers via props only.
- *
- * Props:
- *   items            : array    — item objects to display
- *   members          : array    — [{ user_id, email }] workspace members
- *   groupMode        : 'status' | 'assignee'  (default: 'status')
- *   onGroupModeChange: function — called with new mode string
- *   onMove           : function — called with (item, changes) when a card is dropped
- *   onOpen           : function — called with item.id when a card is clicked
- */
+import { memo, useState } from 'react'
+import { GitBranch, Plus } from 'lucide-react'
+import { openItem, toggleSelect, updateItem, useStore } from '../../lib/store'
+import { childIndex, openBlockers } from '../../lib/query'
+import { hours } from '../../lib/dates'
+import { PriorityIcon, StatusIcon, cx } from '../../ui'
+import { AssigneePicker, DueText, TagChip } from '../items/fields'
+import { QuickInput } from '../items/QuickInput'
+import { DragGroups, DragItem, DropZone } from './dnd'
+import { GroupIcon, Meta } from './ListView'
 
-import { useState } from 'react'
-import {
-  DndContext,
-  PointerSensor,
-  TouchSensor,
-  useSensor,
-  useSensors,
-  useDroppable,
-  useDraggable,
-} from '@dnd-kit/core'
-import { Card } from '../../ui/Card.jsx'
-import { Chip } from '../../ui/Chip.jsx'
-import { Avatar } from '../../ui/Avatar.jsx'
-import { SegmentedControl } from '../../ui/SegmentedControl.jsx'
-import { resolveBoardMove } from './resolveBoardMove.js'
-import { formatDay, parseLocalDay } from '../../lib/dates.js'
+const PAGE = 40
 
-// ─── Constants ────────────────────────────────────────────────────────────────
-
-const STATUS_COLUMNS = [
-  { key: 'To do',   label: 'To do' },
-  { key: 'Doing',   label: 'Doing' },
-  { key: 'Done',    label: 'Done' },
-  { key: 'Blocked', label: 'Blocked' },
-]
-
-/** Map item.status to a Chip color variant. */
-const STATUS_COLOR = {
-  'To do':   'neutral',
-  'Doing':   'primary',
-  'Done':    'success',
-  'Blocked': 'danger',
-}
-
-/** Map tag hex color to a Chip color token. */
-const TAG_COLOR_MAP = {
-  '#ef4444': 'danger',
-  '#22c55e': 'success',
-  '#eab308': 'warning',
-  '#3b82f6': 'primary',
-  '#8b5cf6': 'accent',
-}
-
-const GROUP_MODE_OPTIONS = [
-  { value: 'status',   label: 'Status' },
-  { value: 'assignee', label: 'Assignee' },
-]
-
-// ─── Bucketing helpers ────────────────────────────────────────────────────────
-
-/**
- * Returns [{key, label, items}] for status groupMode.
- * Fixed order: To do, Doing, Done, Blocked, then "No status" only if non-empty.
- */
-function bucketByStatus(items) {
-  const noStatus = []
-  const byStatus = {}
-
-  for (const col of STATUS_COLUMNS) {
-    byStatus[col.key] = []
-  }
-
-  for (const item of items) {
-    if (item.status && byStatus[item.status] !== undefined) {
-      byStatus[item.status].push(item)
-    } else {
-      noStatus.push(item)
-    }
-  }
-
-  const columns = STATUS_COLUMNS.map((col) => ({
-    key: col.key,
-    label: col.label,
-    items: byStatus[col.key],
-  }))
-
-  // Add "No status" column only when non-empty
-  if (noStatus.length > 0) {
-    columns.unshift({ key: 'No status', label: 'No status', items: noStatus })
-  }
-
-  return columns
-}
-
-/**
- * Returns [{key, label, items}] for assignee groupMode.
- * One column per member (header = email), plus "Unassigned".
- */
-function bucketByAssignee(items, members) {
-  const unassigned = []
-  const byMember = {}
-
-  for (const member of members) {
-    byMember[String(member.user_id)] = { member, items: [] }
-  }
-
-  for (const item of items) {
-    if (item.assignee_id == null) {
-      unassigned.push(item)
-    } else {
-      const key = String(item.assignee_id)
-      if (byMember[key]) {
-        byMember[key].items.push(item)
-      } else {
-        // Unknown member — put in unassigned
-        unassigned.push(item)
-      }
-    }
-  }
-
-  const columns = members.map((member) => ({
-    key: String(member.user_id),
-    label: member.email,
-    items: byMember[String(member.user_id)].items,
-  }))
-
-  // Unassigned column always present
-  columns.push({ key: 'unassigned', label: 'Unassigned', items: unassigned })
-
-  return columns
-}
-
-// ─── DraggableCard ────────────────────────────────────────────────────────────
-
-function DraggableCard({ item, members, onOpen, groupMode }) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
-    id: String(item.id),
-  })
-
-  // Resolve due-date overdue state
-  const isOverdue =
-    item.due_date &&
-    !item.completed &&
-    parseLocalDay(item.due_date) < new Date()
-
-  // Resolve assignee display name
-  const assigneeName = (() => {
-    if (item.assignee_id == null) return null
-    const member = members.find((m) => String(m.user_id) === String(item.assignee_id))
-    return member ? member.email : String(item.assignee_id)
-  })()
-
+export function BoardView({ groups, groupBy, sort, canEdit, listId, defaults, showList }) {
   return (
-    <div
-      ref={setNodeRef}
-      {...attributes}
-      {...listeners}
-      data-testid={`board-card-${item.id}`}
-      style={{
-        opacity: isDragging ? 0.4 : 1,
-        cursor: isDragging ? 'grabbing' : 'grab',
-      }}
-      onClick={() => { if (onOpen) onOpen(item.id) }}
-    >
-      <Card
-        className="p-3 mb-2 select-none"
-        style={{ cursor: 'pointer' }}
-      >
-        {/* Item text */}
-        <p
-          className={[
-            'text-sm mb-2 leading-snug',
-            item.completed ? 'line-through text-text-muted' : 'text-text',
-          ].join(' ')}
-        >
-          {item.text}
-        </p>
-
-        {/* Chips row */}
-        <div className="flex flex-wrap items-center gap-1">
-          {/* Status chip — always shown in assignee mode, optional in status mode */}
-          {item.status && groupMode === 'assignee' && (
-            <Chip color={STATUS_COLOR[item.status] ?? 'neutral'}>
-              {item.status}
-            </Chip>
-          )}
-
-          {/* Due date chip */}
-          {item.due_date && (
-            <Chip color={isOverdue ? 'danger' : 'neutral'}>
-              {formatDay(item.due_date)}
-            </Chip>
-          )}
-
-          {/* Tag chips */}
-          {Array.isArray(item.tags) &&
-            item.tags.map((tag) => (
-              <Chip
-                key={String(tag.id)}
-                data-testid={`board-tag-${item.id}-${tag.id}`}
-                color={TAG_COLOR_MAP[tag.color?.toLowerCase?.()] ?? 'neutral'}
-              >
-                {tag.name}
-              </Chip>
-            ))}
+    <DragGroups groups={groups} manual={sort === 'manual'} disabled={!canEdit} renderOverlay={(i) => <div className="w-72 rotate-2 rounded-xl border border-brand bg-raised p-3 text-sm font-medium shadow-lift">{i.text}</div>}>
+      {(dnd) => (
+        <div className="scroll-slim -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-4 md:mx-0 md:snap-none md:px-0">
+          {groups.map((g) => <Column key={g.key} {...{ group: g, groupBy, dnd, canEdit, listId, defaults, showList }} />)}
         </div>
-
-        {/* Assignee avatar */}
-        {assigneeName !== null && (
-          <div className="mt-2 flex justify-end">
-            <Avatar name={assigneeName} size="xs" />
-          </div>
-        )}
-      </Card>
-    </div>
+      )}
+    </DragGroups>
   )
 }
 
-// ─── DroppableColumn ──────────────────────────────────────────────────────────
-
-function DroppableColumn({ col, members, onOpen, groupMode }) {
-  const { setNodeRef, isOver } = useDroppable({ id: col.key })
-
+function Column({ group: g, groupBy, dnd, canEdit, listId, defaults, showList }) {
+  const [adding, setAdding] = useState(false)
+  const [limit, setLimit] = useState(PAGE)
+  const load = g.items.reduce((n, i) => n + (i.estimate || 0), 0)
+  const addTo = g.patch?.list_id ?? listId
+  const canAdd = canEdit && addTo && g.patch && g.key !== 'Done'
   return (
-    <div
-      data-testid={`board-col-${col.key}`}
-      className="flex flex-col min-w-[220px] w-60 shrink-0"
-    >
-      {/* Column header */}
-      <div className="flex items-center gap-2 mb-3 px-1">
-        <span className="text-sm font-semibold text-text">{col.label}</span>
-        <span
-          className="text-xs px-1.5 py-0.5 rounded-sm"
-          style={{ background: 'var(--color-surface-2)', color: 'var(--color-text-muted)' }}
-        >
-          {col.items.length}
-        </span>
+    <DropZone as="section" group={g} target={dnd.target} aria-label={g.label} className="flex w-[84vw] shrink-0 snap-center flex-col rounded-xl bg-sunken/70 transition-colors sm:w-64 md:min-w-[208px] md:max-w-80 md:flex-1 md:shrink-0 md:basis-0 md:max-h-[calc(100dvh-15rem)]">
+      <header className="flex h-11 shrink-0 items-center gap-2 pl-3 pr-1.5 text-sm font-semibold"><GroupIcon by={groupBy} group={g} /><span className="truncate">{g.label}</span><span className="num font-normal text-faint">{g.items.length}</span>
+        <span className="flex-1" />{load > 0 && <span className="num text-xs font-medium text-faint">{hours(load)}</span>}
+        {canAdd && <button type="button" aria-label={`Add to ${g.label}`} onClick={() => setAdding(true)} className="grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-line"><Plus size={16} /></button>}</header>
+      <div className="scroll-slim flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
+        {adding && <div className="rounded-xl border border-brand bg-surface px-3"><QuickInput autoFocus listId={addTo} defaults={{ ...defaults, ...g.patch }} onDone={() => setAdding(false)} /></div>}
+        {g.items.slice(0, limit).map((i) => <DragItem key={i.id} item={i} group={g} dnd={dnd} disabled={!canEdit}><Card item={i} canEdit={canEdit} groupBy={groupBy} showList={showList} /></DragItem>)}
+        {g.items.length > limit && <button type="button" onClick={() => setLimit(limit + PAGE)} className="rounded-lg py-2 text-center text-sm font-semibold text-muted hover:bg-line">Show {Math.min(PAGE, g.items.length - limit)} more</button>}
+        {!g.items.length && !adding && <p className="py-5 text-center text-xs text-faint">{canAdd ? 'Drop something here' : 'Nothing here'}</p>}
       </div>
-
-      {/* Drop zone */}
-      <div
-        ref={setNodeRef}
-        className="flex-1 min-h-[120px] rounded-lg p-2 transition-colors duration-[150ms]"
-        style={{
-          background: isOver ? 'var(--color-primary-40)' : 'var(--color-surface-2)',
-        }}
-      >
-        {col.items.map((item) => (
-          <DraggableCard
-            key={item.id}
-            item={item}
-            members={members}
-            onOpen={onOpen}
-            groupMode={groupMode}
-          />
-        ))}
-      </div>
-    </div>
+    </DropZone>
   )
 }
 
-// ─── BoardView ────────────────────────────────────────────────────────────────
-
-export function BoardView({
-  items = [],
-  members = [],
-  groupMode = 'status',
-  onGroupModeChange,
-  onMove,
-  onOpen,
-}) {
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 5 } }),
-  )
-
-  // Build columns based on groupMode
-  const columns =
-    groupMode === 'assignee'
-      ? bucketByAssignee(items, members)
-      : bucketByStatus(items)
-
-  function handleDragEnd(event) {
-    const { active, over } = event
-    if (!over) return
-
-    const result = resolveBoardMove({
-      activeId: active.id,
-      overId: over.id,
-      items,
-      groupMode,
-    })
-
-    if (result && onMove) {
-      onMove(result.item, result.changes)
-    }
-  }
-
+const Card = memo(function Card({ item, canEdit, groupBy, showList }) {
+  const { items, tags, lists } = useStore()
+  const selected = useStore((s) => s.selection.has(item.id) || s.panelId === item.id)
+  const kids = childIndex(items).get(item.id) || []
+  const waiting = !item.completed && openBlockers(item, items).length
+  const list = lists[item.list_id]
   return (
-    <div data-testid="board-view" className="flex flex-col gap-4 h-full">
-      {/* Group mode toggle */}
-      <div className="flex items-center gap-3">
-        <span className="text-xs text-text-muted font-medium">Group by</span>
-        <SegmentedControl
-          data-testid="board-groupmode"
-          options={GROUP_MODE_OPTIONS}
-          value={groupMode}
-          onChange={onGroupModeChange}
-        />
+    <div className={cx('group relative cursor-pointer rounded-xl border bg-surface p-3 shadow-card transition-shadow hover:shadow-pop', selected ? 'border-brand ring-1 ring-brand' : 'border-line')}
+      onClick={(e) => { if (e.target.closest('button')) return; if (e.metaKey || e.ctrlKey || e.shiftKey) toggleSelect(item.id); else openItem(item.id) }}>
+      {showList && groupBy !== 'list' && <p className="mb-1 truncate text-xs text-faint">{list?.name}</p>}
+      <button type="button" onClick={() => openItem(item.id)} className={cx('block w-full text-sm font-medium leading-snug', item.completed && 'text-faint line-through')}>{item.text}</button>
+      {(item.tags.length > 0 || waiting > 0) && <div className="mt-2 flex flex-wrap gap-1">{waiting > 0 && <span className="rounded-md bg-danger-soft px-1.5 text-xs font-semibold leading-[22px] text-danger-ink">Waiting on {waiting}</span>}{item.tags.map((t) => tags.find((x) => x.id === t)).filter(Boolean).map((t) => <TagChip key={t.id} tag={t} />)}</div>}
+      <div className="mt-2.5 flex min-h-6 flex-wrap items-center gap-x-2.5 gap-y-1">
+        {groupBy !== 'priority' && item.priority > 0 && <PriorityIcon value={item.priority} />}
+        {groupBy !== 'status' && <StatusIcon status={item.status} />}
+        <DueText item={item} className="!text-xs" />
+        {kids.length > 0 && <span className="num flex items-center gap-1 text-xs text-faint"><GitBranch size={12} aria-hidden="true" />{kids.filter((k) => k.completed).length}/{kids.length}<span className="sr-only"> subtasks done</span></span>}
+        <Meta item={item} />
+        <span className="flex-1" />
+        <AssigneePicker compact align="end" className="!min-h-6 !px-0" value={item.assignee_id} listId={item.list_id} disabled={!canEdit} onChange={(v) => updateItem(item.id, { assignee_id: v })} />
       </div>
-
-      {/* Kanban columns */}
-      <DndContext sensors={sensors} onDragEnd={handleDragEnd}>
-        <div className="flex gap-4 overflow-x-auto pb-4">
-          {columns.map((col) => (
-            <DroppableColumn
-              key={col.key}
-              col={col}
-              members={members}
-              onOpen={onOpen}
-              groupMode={groupMode}
-            />
-          ))}
-        </div>
-      </DndContext>
     </div>
   )
-}
+})

@@ -3,8 +3,10 @@
 
 const SELECT = `
   SELECT n.id, n.user_id, n.workspace_id, n.item_id, n.actor_id, n.kind, n.body, n.read_at, n.created_at,
+         COALESCE(ua.name, split_part(ua.email, '@', 1)) AS actor_name, ua.email AS actor_email, ua.avatar_color AS actor_color,
          li.text AS item_text, li.list_id, li.completed AS item_completed, l.project_id
   FROM notifications n
+  LEFT JOIN users ua ON ua.id = n.actor_id
   LEFT JOIN list_items li ON li.id = n.item_id
   LEFT JOIN lists l ON l.id = li.list_id`;
 

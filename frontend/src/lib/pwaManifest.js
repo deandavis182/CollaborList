@@ -8,9 +8,9 @@
 export const pwaManifest = {
   name: 'CollaborList',
   short_name: 'CollaborList',
-  description: 'Plan together — lists, tasks, and your wedding, in real time.',
-  theme_color: '#4f46e5',
-  background_color: '#ffffff',
+  description: 'Shared lists that grow into projects, goals and dashboards when you need them.',
+  theme_color: '#0e6b54',
+  background_color: '#f3f6f3',
   display: 'standalone',
   start_url: '/',
   scope: '/',

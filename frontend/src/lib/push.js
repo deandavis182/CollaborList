@@ -1,4 +1,4 @@
-import { apiClient } from './api'
+import { api } from './api'
 
 // Convert a base64url-encoded VAPID public key to the Uint8Array the
 // PushManager.subscribe applicationServerKey requires.
@@ -45,7 +45,7 @@ export async function subscribeToPush(vapidPublicKey) {
     applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
   })
   const json = sub.toJSON()
-  await apiClient.post('/push/subscribe', {
+  await api.post('/push/subscribe', {
     subscription: { endpoint: json.endpoint, keys: json.keys },
   })
   return json
@@ -58,6 +58,6 @@ export async function unsubscribeFromPush() {
   if (!sub) return false
   const endpoint = sub.endpoint
   await sub.unsubscribe()
-  await apiClient.post('/push/unsubscribe', { endpoint })
+  await api.post('/push/unsubscribe', { endpoint })
   return true
 }

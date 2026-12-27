@@ -1,52 +1,33 @@
-/**
- * dates.js — shared local-date utility.
- *
- * Fixes the pervasive YYYY-MM-DD off-by-one: new Date("2026-10-17") parses as
- * UTC midnight and shifts back a calendar day in behind-UTC timezones.
- * We extract the calendar day from the ISO string directly so we never involve UTC.
- */
+// Dates travel as 'YYYY-MM-DD' strings and mean a calendar day where the user is.
+// They compare correctly as strings; only convert to Date for arithmetic or display.
+const pad = (n) => String(n).padStart(2, '0')
+export const toDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+export const fromDay = (s) => new Date(Number(s.slice(0, 4)), Number(s.slice(5, 7)) - 1, Number(s.slice(8, 10)))
+export const today = () => toDay(new Date())
+export const addDays = (s, n) => { const d = fromDay(s); d.setDate(d.getDate() + n); return toDay(d) }
+export const diffDays = (a, b) => Math.round((fromDay(a) - fromDay(b)) / 864e5) // a - b
+export const startOfWeek = (s) => { const d = fromDay(s); return addDays(s, -((d.getDay() + 6) % 7)) } // Monday
+export const isWeekend = (s) => [0, 6].includes(fromDay(s).getDay())
 
-/**
- * parseLocalDay(value) → Date at LOCAL midnight of the intended calendar day, or null.
- *
- * - If value is a string: take the first 10 chars (handles "2026-10-17" and
- *   "2026-10-17T00:00:00.000Z"), match ^(\d{4})-(\d{2})-(\d{2})$, and construct
- *   new Date(y, m-1, d) — LOCAL midnight, no UTC shift.
- * - Otherwise falls back to new Date(value).
- * - Returns null for falsy input or NaN dates.
- */
-export function parseLocalDay(value) {
-  if (!value) return null
-  if (typeof value === 'string' || value instanceof String) {
-    const s = String(value).slice(0, 10)
-    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/)
-    if (m) {
-      const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
-      return isNaN(d.getTime()) ? null : d
-    }
-  }
-  const d = new Date(value)
-  return isNaN(d.getTime()) ? null : d
+export const fmt = (s, opts = { month: 'short', day: 'numeric' }) => fromDay(s).toLocaleDateString(undefined, opts)
+
+// "Today", "Tomorrow", "Fri", "Mar 14"; the year only when it could be mistaken.
+export function dueLabel(s, now = today()) {
+  const n = diffDays(s, now)
+  if (n === 0) return 'Today'
+  if (n === 1) return 'Tomorrow'
+  if (n === -1) return 'Yesterday'
+  if (n > 1 && n < 7) return fmt(s, { weekday: 'short' })
+  return fmt(s, Math.abs(n) < 300 ? undefined : { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
-/**
- * formatDay(value, opts) → locale date string for the intended calendar day, or ''.
- * opts are passed directly to Date.prototype.toLocaleDateString.
- */
-export function formatDay(value, opts) {
-  const d = parseLocalDay(value)
-  if (!d) return ''
-  return d.toLocaleDateString(undefined, opts)
+export function ago(iso, now = Date.now()) {
+  const m = Math.floor((now - new Date(iso).getTime()) / 60000)
+  if (m < 1) return 'just now'
+  if (m < 60) return `${m}m ago`
+  if (m < 1440) return `${Math.floor(m / 60)}h ago`
+  if (m < 10080) return `${Math.floor(m / 1440)}d ago`
+  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
-
-/**
- * daysUntil(value, now = new Date()) → whole days from local-midnight(now) to
- * parseLocalDay(value). Returns null if value is invalid.
- */
-export function daysUntil(value, now = new Date()) {
-  const target = parseLocalDay(value)
-  if (!target) return null
-  const nowMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const ms = target.getTime() - nowMidnight.getTime()
-  return Math.round(ms / (1000 * 60 * 60 * 24))
-}
+export const hours = (h) => `${Math.round(h * 10) / 10}h`
+export const minutesLabel = (m) => (m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`)

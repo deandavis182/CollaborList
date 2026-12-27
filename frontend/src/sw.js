@@ -1,6 +1,15 @@
 /* global self */
-import { precacheAndRoute } from 'workbox-precaching'
+import { matchPrecache, precacheAndRoute } from 'workbox-precaching'
 import { buildNotification, notificationTargetUrl } from './lib/swPush'
+
+// Pages come from the network so a new release shows straight away, and from the cache when offline.
+// This must be registered before the precache route, which would otherwise answer first.
+self.addEventListener('fetch', (event) => {
+  const { pathname } = new URL(event.request.url)
+  if (event.request.mode !== 'navigate' || pathname.startsWith('/api')) return
+  event.stopImmediatePropagation()
+  event.respondWith(fetch(event.request).catch(() => matchPrecache('/index.html')))
+})
 
 // Injected at build by vite-plugin-pwa (injectManifest).
 precacheAndRoute(self.__WB_MANIFEST || [])

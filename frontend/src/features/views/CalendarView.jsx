@@ -1,328 +1,91 @@
-/**
- * CalendarView — month-grid lens placing items on their due dates.
- *
- * PURE lens — no data fetching. Handlers via props only.
- *
- * Props:
- *   items       : array   — item objects (may have due_date)
- *   weddingDate : Date    — optional; marks that day cell with a 🎉 indicator
- *   onOpen      : function — called with item.id when an item is clicked
- *   now         : Date    — injected for deterministic tests (default: new Date())
- *
- * IMPORTANT: All day bucketing uses LOCAL date parts (getFullYear/getMonth/getDate),
- * NOT toISOString() which is UTC and causes off-by-one bugs near midnight.
- */
+import { useMemo, useState } from 'react'
+import { DndContext, DragOverlay, MouseSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors } from '@dnd-kit/core'
+import { ChevronLeft, ChevronRight, Plus } from 'lucide-react'
+import { openItem, updateItem, useStore } from '../../lib/store'
+import { addDays, fmt, fromDay, startOfWeek, toDay, today as todayFn } from '../../lib/dates'
+import { useIsMobile } from '../../lib/hooks'
+import { colorFor } from '../../lib/constants'
+import { Button, IconButton, Popover, StatusIcon, cx } from '../../ui'
+import { QuickInput } from '../items/QuickInput'
+import { ItemRow } from './ListView'
 
-import { useState } from 'react'
-import { Countdown } from './Countdown.jsx'
-import { parseLocalDay } from '../../lib/dates.js'
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-
-const MONTH_NAMES = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
-]
-
-/**
- * Format a local date as YYYY-MM-DD using LOCAL date parts.
- * NEVER uses toISOString() to avoid UTC offset bugs.
- */
-function toLocalKey(date) {
-  const y = date.getFullYear()
-  const m = String(date.getMonth() + 1).padStart(2, '0')
-  const d = String(date.getDate()).padStart(2, '0')
-  return `${y}-${m}-${d}`
-}
-
-/**
- * Given an item's due_date (which may be a Date object, ISO string, or other
- * parseable value), return a local-date key (YYYY-MM-DD) using LOCAL date parts.
- * Returns null if due_date is falsy.
- */
-function itemLocalKey(due_date) {
-  if (!due_date) return null
-  const d = parseLocalDay(due_date)
-  if (!d) return null
-  return toLocalKey(d)
-}
-
-/**
- * Build the grid cells for a given year/month.
- * Returns an array of { date: Date | null } objects (nulls = leading/trailing blanks).
- */
-function buildMonthGrid(year, month) {
-  const firstDay = new Date(year, month, 1)
-  const lastDay = new Date(year, month + 1, 0)
-  const startDow = firstDay.getDay()   // 0=Sun
-  const daysInMonth = lastDay.getDate()
-
-  const cells = []
-
-  // Leading blank cells
-  for (let i = 0; i < startDow; i++) {
-    cells.push(null)
-  }
-
-  // Day cells
-  for (let d = 1; d <= daysInMonth; d++) {
-    cells.push(new Date(year, month, d))
-  }
-
-  return cells
-}
-
-// ─── CalendarView ─────────────────────────────────────────────────────────────
-
-export function CalendarView({
-  items = [],
-  weddingDate,
-  onOpen,
-  now = new Date(),
-}) {
-  // viewedMonth tracks {year, month} (month is 0-indexed)
-  const [viewedYear, setViewedYear] = useState(now.getFullYear())
-  const [viewedMonth, setViewedMonth] = useState(now.getMonth())
-
-  function prevMonth() {
-    if (viewedMonth === 0) {
-      setViewedYear((y) => y - 1)
-      setViewedMonth(11)
-    } else {
-      setViewedMonth((m) => m - 1)
-    }
-  }
-
-  function nextMonth() {
-    if (viewedMonth === 11) {
-      setViewedYear((y) => y + 1)
-      setViewedMonth(0)
-    } else {
-      setViewedMonth((m) => m + 1)
-    }
-  }
-
-  // Build map: localKey → [items]
-  const itemsByDay = {}
-  for (const item of items) {
-    const key = itemLocalKey(item.due_date)
-    if (!key) continue
-    if (!itemsByDay[key]) itemsByDay[key] = []
-    itemsByDay[key].push(item)
-  }
-
-  // Wedding day key (local parts)
-  const parsedWedding = parseLocalDay(weddingDate)
-  const weddingKey = parsedWedding ? toLocalKey(parsedWedding) : null
-
-  // Is wedding in the viewed month?
-  const weddingInView =
-    parsedWedding !== null &&
-    parsedWedding.getFullYear() === viewedYear &&
-    parsedWedding.getMonth() === viewedMonth
-
-  // Build grid
-  const cells = buildMonthGrid(viewedYear, viewedMonth)
+export function CalendarView({ items, canEdit, listId, defaults }) {
+  const now = todayFn()
+  const mobile = useIsMobile()
+  const [month, setMonth] = useState(`${now.slice(0, 7)}-01`)
+  const [picked, setPicked] = useState(now)
+  const [active, setActive] = useState(null)
+  const sensors = useSensors(useSensor(MouseSensor, { activationConstraint: { distance: 5 } }))
+  const byDay = useMemo(() => {
+    const m = new Map()
+    for (const i of items) if (i.due_date) { if (!m.has(i.due_date)) m.set(i.due_date, []); m.get(i.due_date).push(i) }
+    return m
+  }, [items])
+  const first = startOfWeek(month)
+  const lastDay = toDay(new Date(fromDay(month).getFullYear(), fromDay(month).getMonth() + 1, 0))
+  const weeks = Math.ceil((Math.round((fromDay(lastDay) - fromDay(first)) / 864e5) + 1) / 7)
+  const days = Array.from({ length: weeks * 7 }, (_, i) => addDays(first, i))
+  const move = (n) => { const d = fromDay(month); setMonth(toDay(new Date(d.getFullYear(), d.getMonth() + n, 1))) }
+  const undated = items.filter((i) => !i.due_date && !i.completed)
 
   return (
-    <div
-      data-testid="calendar-view"
-      style={{
-        background: 'var(--color-bg)',
-        color: 'var(--color-text)',
-        padding: 'var(--space-4)',
-        minHeight: '100%',
-      }}
-    >
-      {/* Countdown banner */}
-      <Countdown weddingDate={weddingDate} now={now} />
-
-      {/* Month navigation header */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 'var(--space-3)',
-          marginBottom: 'var(--space-4)',
-        }}
-      >
-        <button
-          data-testid="cal-prev"
-          onClick={prevMonth}
-          style={{
-            background: 'var(--color-surface-2)',
-            border: 'none',
-            borderRadius: 'var(--radius-sm)',
-            padding: 'var(--space-1) var(--space-3)',
-            cursor: 'pointer',
-            color: 'var(--color-text)',
-            fontSize: 'var(--text-sm)',
-          }}
-          aria-label="Previous month"
-        >
-          ‹
-        </button>
-
-        <h2
-          style={{
-            flex: 1,
-            textAlign: 'center',
-            fontSize: 'var(--text-lg)',
-            fontWeight: 700,
-            margin: 0,
-          }}
-        >
-          {MONTH_NAMES[viewedMonth]} {viewedYear}
-        </h2>
-
-        <button
-          data-testid="cal-next"
-          onClick={nextMonth}
-          style={{
-            background: 'var(--color-surface-2)',
-            border: 'none',
-            borderRadius: 'var(--radius-sm)',
-            padding: 'var(--space-1) var(--space-3)',
-            cursor: 'pointer',
-            color: 'var(--color-text)',
-            fontSize: 'var(--text-sm)',
-          }}
-          aria-label="Next month"
-        >
-          ›
-        </button>
+    <div>
+      <div className="mb-3 flex items-center gap-1">
+        <h2 className="mr-2 font-display text-lg font-semibold">{fmt(month, { month: 'long', year: 'numeric' })}</h2>
+        <IconButton label="Previous month" icon={ChevronLeft} onClick={() => move(-1)} /><IconButton label="Next month" icon={ChevronRight} onClick={() => move(1)} />
+        <Button size="sm" onClick={() => { setMonth(`${now.slice(0, 7)}-01`); setPicked(now) }}>Today</Button>
+        <span className="flex-1" />
+        {undated.length > 0 && <Popover align="end" className="w-80" trigger={<Button size="sm" variant="ghost">{undated.length} without a date</Button>}>{undated.slice(0, 50).map((i) => <button key={i.id} type="button" onClick={() => openItem(i.id)} className="block w-full truncate rounded-lg px-2.5 py-2 text-sm hover:bg-sunken">{i.text}</button>)}</Popover>}
       </div>
-
-      {/* Weekday headers */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(7, 1fr)',
-          gap: '1px',
-          marginBottom: 'var(--space-1)',
-        }}
-      >
-        {WEEKDAYS.map((day) => (
-          <div
-            key={day}
-            style={{
-              textAlign: 'center',
-              fontSize: 'var(--text-xs)',
-              fontWeight: 600,
-              color: 'var(--color-text-muted)',
-              padding: 'var(--space-1) 0',
-            }}
-          >
-            {day}
+      <DndContext sensors={canEdit ? sensors : []} collisionDetection={pointerWithin} onDragStart={(e) => setActive(e.active.data.current.item)} onDragCancel={() => setActive(null)}
+        onDragEnd={({ over }) => { if (over && active && over.id !== active.due_date) updateItem(active.id, { due_date: over.id, ...(active.start_date && active.start_date > over.id ? { start_date: over.id } : {}) }); setActive(null) }}>
+        <div className="card overflow-hidden">
+          <div className="grid grid-cols-7 border-b border-line">{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => <span key={d} className="py-2 text-center text-xs font-semibold text-muted">{mobile ? d[0] : d}</span>)}</div>
+          <div className="grid grid-cols-7 gap-px bg-line">
+            {days.map((d) => <Day key={d} {...{ day: d, items: byDay.get(d) || [], dim: d.slice(0, 7) !== month.slice(0, 7), isToday: d === now, picked: mobile && d === picked, mobile, canEdit, listId, defaults }} onPick={() => setPicked(d)} />)}
           </div>
-        ))}
-      </div>
-
-      {/* Day grid */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(7, 1fr)',
-          gap: '2px',
-        }}
-      >
-        {cells.map((date, idx) => {
-          if (!date) {
-            // Blank leading/trailing cell
-            return (
-              <div
-                key={`blank-${idx}`}
-                style={{
-                  minHeight: '80px',
-                  background: 'var(--color-surface-2)',
-                  borderRadius: 'var(--radius-sm)',
-                  opacity: 0.3,
-                }}
-              />
-            )
-          }
-
-          const key = toLocalKey(date)
-          const dayItems = itemsByDay[key] || []
-          const isWeddingDay = weddingInView && key === weddingKey
-
-          return (
-            <div
-              key={key}
-              data-testid={`cal-day-${key}`}
-              style={{
-                minHeight: '80px',
-                background: 'var(--color-surface)',
-                borderRadius: 'var(--radius-sm)',
-                padding: 'var(--space-1)',
-                border: isWeddingDay
-                  ? '2px solid var(--color-accent)'
-                  : '1px solid var(--color-border)',
-                boxSizing: 'border-box',
-                overflow: 'hidden',
-              }}
-            >
-              {/* Day number */}
-              <div
-                style={{
-                  fontSize: 'var(--text-xs)',
-                  fontWeight: 600,
-                  color: 'var(--color-text-muted)',
-                  marginBottom: 'var(--space-1)',
-                }}
-              >
-                {date.getDate()}
-              </div>
-
-              {/* Wedding marker */}
-              {isWeddingDay && (
-                <div
-                  data-testid="cal-wedding-day"
-                  style={{
-                    fontSize: 'var(--text-xs)',
-                    color: 'var(--color-accent)',
-                    fontWeight: 700,
-                    marginBottom: 'var(--space-1)',
-                  }}
-                  title="Wedding day!"
-                >
-                  🎉
-                </div>
-              )}
-
-              {/* Items in this cell */}
-              {dayItems.map((item) => (
-                <button
-                  key={item.id}
-                  data-testid={`cal-item-${item.id}`}
-                  onClick={() => onOpen && onOpen(item.id)}
-                  title={item.text}
-                  style={{
-                    display: 'block',
-                    width: '100%',
-                    textAlign: 'left',
-                    background: 'var(--color-primary)',
-                    color: 'var(--color-surface)',
-                    border: 'none',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '2px var(--space-1)',
-                    marginBottom: '2px',
-                    fontSize: 'var(--text-xs)',
-                    cursor: 'pointer',
-                    overflow: 'hidden',
-                    whiteSpace: 'nowrap',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {item.text}
-                </button>
-              ))}
-            </div>
-          )
-        })}
-      </div>
+        </div>
+        <DragOverlay dropAnimation={null}>{active && <div className="truncate rounded-md border border-brand bg-raised px-2 py-1 text-xs font-medium shadow-lift">{active.text}</div>}</DragOverlay>
+      </DndContext>
+      {mobile && (
+        <section className="card mt-4 overflow-hidden"><h3 className="border-b border-line px-4 py-2.5 text-sm font-semibold">{fmt(picked, { weekday: 'long', month: 'long', day: 'numeric' })}</h3>
+          {(byDay.get(picked) || []).map((i) => <div key={i.id} className="border-b border-line"><ItemRow item={i} canEdit={canEdit} mobile /></div>)}
+          {canEdit && listId && <QuickInput key={picked} listId={listId} defaults={{ ...defaults, due_date: picked }} className="px-3" />}
+        </section>
+      )}
     </div>
+  )
+}
+
+function Day({ day, items, dim, isToday, picked, mobile, canEdit, listId, defaults, onPick }) {
+  const { setNodeRef, isOver } = useDroppable({ id: day })
+  const [adding, setAdding] = useState(false)
+  const number = <span className={cx('num grid h-6 w-6 place-items-center rounded-full text-xs font-semibold', isToday ? 'bg-brand text-brand-on' : dim ? 'text-faint/70' : 'text-muted')}>{Number(day.slice(8))}</span>
+  if (mobile) {
+    return (
+      <button type="button" onClick={onPick} aria-label={`${fmt(day, { dateStyle: 'full' })}, ${items.length} items`} className={cx('flex h-14 flex-col items-center gap-1 bg-surface pt-1.5', picked && '!bg-brand-soft')}>
+        {number}<span className="flex gap-0.5">{items.slice(0, 4).map((i) => <span key={i.id} className={cx('h-1.5 w-1.5 rounded-full', i.completed ? 'bg-faint/50' : 'bg-brand')} />)}</span>
+      </button>
+    )
+  }
+  const shown = items.length > 4 ? items.slice(0, 3) : items
+  return (
+    <div ref={setNodeRef} className={cx('group relative flex min-h-[7.4rem] min-w-0 flex-col gap-1 p-1.5', isOver ? 'bg-brand-soft' : dim ? 'bg-canvas' : 'bg-surface')}>
+      <div className="flex items-center justify-between">{number}
+        {canEdit && listId && <Popover open={adding} onOpenChange={setAdding} className="w-72 px-3" trigger={<button type="button" aria-label={`Add on ${fmt(day)}`} className="grid h-6 w-6 place-items-center rounded-md text-faint opacity-0 hover:bg-sunken focus:opacity-100 group-hover:opacity-100"><Plus size={14} /></button>}>{(close) => <QuickInput autoFocus listId={listId} defaults={{ ...defaults, due_date: day }} onDone={close} placeholder={`Add for ${fmt(day)}`} />}</Popover>}</div>
+      {shown.map((i) => <Chip key={i.id} item={i} />)}
+      {items.length > shown.length && <Popover className="w-64" trigger={<button type="button" className="rounded px-1.5 text-xs font-semibold text-muted hover:text-ink">{items.length - shown.length} more</button>}><p className="px-2 py-1.5 text-xs font-semibold text-muted">{fmt(day, { weekday: 'long', month: 'short', day: 'numeric' })}</p><div className="space-y-1">{items.map((i) => <Chip key={i.id} item={i} still />)}</div></Popover>}
+    </div>
+  )
+}
+
+function Chip({ item, still }) {
+  const { setNodeRef, listeners, isDragging } = useDraggable({ id: `${still ? 's' : 'c'}${item.id}`, data: { item }, disabled: still })
+  const project = useStore((s) => s.projects.find((p) => p.id === s.lists[item.list_id]?.project_id))
+  return (
+    <button ref={setNodeRef} {...listeners} type="button" onClick={() => openItem(item.id)} title={item.text} style={{ borderLeftColor: project?.color || colorFor(project?.name) }}
+      className={cx('flex w-full min-w-0 items-center gap-1.5 rounded-md border border-l-[3px] border-line bg-surface px-1.5 py-[3px] text-xs font-medium hover:bg-sunken', isDragging && 'opacity-30', item.completed && 'text-faint line-through')}>
+      <StatusIcon status={item.status} size={12} /><span className="truncate">{item.text}</span>
+    </button>
   )
 }

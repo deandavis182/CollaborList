@@ -98,13 +98,16 @@ async function removeMember(pool, workspaceId, userId) {
   }
 }
 
-// Provisioning for new users — Personal workspace + General project + owner membership (one txn).
+// Provisioning for new users — their own workspace + General project + owner membership (one txn).
 async function provisionNewUser(pool, userId) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // Named after its owner, because this is what people they invite will see.
     const w = await client.query(
-      "INSERT INTO workspaces (name, owner_id) VALUES ('Personal',$1) RETURNING id",
+      `INSERT INTO workspaces (name, owner_id)
+       SELECT CASE WHEN name IS NULL OR name = '' THEN 'Personal' ELSE split_part(name, ' ', 1) || '''s workspace' END, id
+       FROM users WHERE id = $1 RETURNING id`,
       [userId]
     );
     const wsId = w.rows[0].id;

@@ -30,10 +30,10 @@ async function insights(pool, { workspaceId, userId, days = 30, tz = 'UTC', proj
          COUNT(*) FILTER (WHERE NOT completed AND due_date::date < t.today)::int AS overdue,
          COUNT(*) FILTER (WHERE completed AND due_date IS NOT NULL AND completed_l::date > t.today - $6::int)::int AS due_done,
          COUNT(*) FILTER (WHERE completed AND due_date IS NOT NULL AND completed_l::date > t.today - $6::int AND completed_l::date <= due_date::date)::int AS due_on_time,
-         EXTRACT(EPOCH FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY completed_at - created_at)
-           FILTER (WHERE completed AND completed_l::date > t.today - $6::int)) / 86400 AS cycle_days,
-         EXTRACT(EPOCH FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY completed_at - created_at)
-           FILTER (WHERE completed AND completed_l::date <= t.today - $6::int AND completed_l::date > t.today - 2 * $6::int)) / 86400 AS cycle_days_prev
+         (EXTRACT(EPOCH FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY completed_at - created_at)
+           FILTER (WHERE completed AND completed_l::date > t.today - $6::int)) / 86400)::float AS cycle_days,
+         (EXTRACT(EPOCH FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY completed_at - created_at)
+           FILTER (WHERE completed AND completed_l::date <= t.today - $6::int AND completed_l::date > t.today - 2 * $6::int)) / 86400)::float AS cycle_days_prev
        FROM scope, t GROUP BY t.today`, [days]),
     q(`SELECT COALESCE(status, 'To do') AS status, COUNT(*)::int AS count FROM scope WHERE NOT completed GROUP BY 1`),
     q('SELECT priority, COUNT(*)::int AS count FROM scope WHERE NOT completed GROUP BY 1'),
