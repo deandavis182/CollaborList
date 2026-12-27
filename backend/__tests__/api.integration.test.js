@@ -133,8 +133,10 @@ describe('who can do what', () => {
     people.quitter = await ok(request(app).post('/api/auth/register').send({ email: `quitter${DOMAIN}`, password: 'Passw0rdA' }), 201);
     const me = people.quitter.user.id;
     await ok(api('owner', 'post', `/workspaces/${ws.id}/members`, { email: `quitter${DOMAIN}` }), 201);
-    const secret = await newList('quitter', { name: 'Diary', visibility: 'private' });
-    const item = await newItem('quitter', secret.id, { text: 'Dear diary', assignee_id: me });
+    const corner = await ok(api('owner', 'post', `/workspaces/${ws.id}/projects`, { name: 'Corner' }), 201);
+    const tag = await ok(api('owner', 'post', `/workspaces/${ws.id}/tags`, { name: 'leaving-tag' }), 201);
+    const secret = await ok(api('quitter', 'post', '/lists', { name: 'Diary', visibility: 'private', project_id: corner.id }), 201);
+    const item = await newItem('quitter', secret.id, { text: 'Dear diary', assignee_id: me, tags: [tag.id] });
     const open = await newList('quitter', { name: 'Team notes' });
     await ok(api('quitter', 'delete', `/workspaces/${ws.id}/members/${me}`));
 
@@ -143,10 +145,13 @@ describe('who can do what', () => {
     expect((await api('owner', 'get', `/lists/${secret.id}`)).status).toBe(404);
     expect((await api('owner', 'get', `/items/${item.id}`)).status).toBe(404);
 
-    // Its author keeps it, still assigned, and still finds it from their own workspace.
-    expect((await ok(api('quitter', 'get', `/lists/${secret.id}`))).owner_id).toBe(me);
-    expect((await ok(api('quitter', 'get', `/items/${item.id}`))).item.assignee_id).toBe(me);
+    // It moves with its author into their own workspace, still assigned, minus the old workspace's tags.
     const home = (await ok(api('quitter', 'get', '/workspaces')))[0];
+    expect(await ok(api('quitter', 'get', `/lists/${secret.id}`))).toMatchObject({ owner_id: me, workspace_id: home.id, visibility: 'private' });
+    expect((await ok(api('quitter', 'get', `/items/${item.id}`))).item).toMatchObject({ assignee_id: me, tags: [] });
+    // So nothing of theirs is left to block, or be destroyed by, cleaning up the old workspace.
+    await ok(api('owner', 'delete', `/projects/${corner.id}`));
+    await ok(api('quitter', 'get', `/lists/${secret.id}`));
     const snap = await ok(api('quitter', 'get', `/workspaces/${home.id}/snapshot`));
     expect(snap.lists.map((l) => l.id)).toContain(secret.id);
     expect(snap.items.map((i) => i.id)).toContain(item.id);

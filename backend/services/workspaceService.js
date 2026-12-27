@@ -72,22 +72,47 @@ async function addMemberByEmail(pool, workspaceId, email, role) {
   return { user_id: userId, email: u.rows[0].email, role: safeRole };
 }
 
+// The General project of the oldest workspace this person owns, made on the spot if they own none.
+async function homeProject(db, userId) {
+  let ws = (await db.query('SELECT id FROM workspaces WHERE owner_id = $1 ORDER BY id LIMIT 1', [userId])).rows[0];
+  if (!ws) {
+    ws = (await db.query("INSERT INTO workspaces (name, owner_id) VALUES ('Personal', $1) RETURNING id", [userId])).rows[0];
+    await db.query("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1,$2,'owner')", [ws.id, userId]);
+  }
+  const found = await db.query(
+    "SELECT id FROM projects WHERE workspace_id = $1 ORDER BY (name = 'General') DESC, id LIMIT 1", [ws.id]);
+  if (found.rows.length) return found.rows[0].id;
+  return (await db.query("INSERT INTO projects (workspace_id, name) VALUES ($1,'General') RETURNING id", [ws.id])).rows[0].id;
+}
+
 // Offboarding: the person loses access to what the workspace shared, but their work stays.
 // Lists they owned pass to the workspace owner and their open items become unassigned.
-// Their private lists are the exception: nobody else could see those, so they stay theirs.
+// Their private lists are the exception: nobody else could see those, so they go with them,
+// into a workspace of their own. Left behind, they would die with this workspace and
+// block deleting the project they sat in.
 async function removeMember(pool, workspaceId, userId) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const mine = `SELECT l.id FROM lists l JOIN projects p ON p.id = l.project_id WHERE p.workspace_id = $1`;
+    const kept = (await client.query(`${mine} AND l.user_id = $2 AND l.visibility = 'private'`, [workspaceId, userId]))
+      .rows.map((r) => r.id);
+    if (kept.length) {
+      await client.query('UPDATE lists SET project_id = $2 WHERE id = ANY($1)', [kept, await homeProject(client, userId)]);
+      // Tags, rules and goals belong to the workspace being left; links to items staying behind are cut.
+      await client.query('DELETE FROM item_tags it USING list_items li WHERE li.id = it.item_id AND li.list_id = ANY($1)', [kept]);
+      await client.query(
+        `DELETE FROM item_dependencies d USING list_items a, list_items b
+         WHERE a.id = d.item_id AND b.id = d.depends_on_id AND (a.list_id = ANY($1)) <> (b.list_id = ANY($1))`, [kept]);
+      await client.query('DELETE FROM automations WHERE list_id = ANY($1)', [kept]);
+      await client.query('UPDATE goals SET list_id = NULL WHERE list_id = ANY($1)', [kept]);
+    }
     await client.query(
-      `UPDATE lists SET user_id = (SELECT owner_id FROM workspaces WHERE id = $1)
-       WHERE user_id = $2 AND visibility <> 'private' AND id IN (${mine})`,
+      `UPDATE lists SET user_id = (SELECT owner_id FROM workspaces WHERE id = $1) WHERE user_id = $2 AND id IN (${mine})`,
       [workspaceId, userId]);
     await client.query(`DELETE FROM list_shares WHERE user_id = $2 AND list_id IN (${mine})`, [workspaceId, userId]);
     await client.query(
-      `UPDATE list_items SET assignee_id = NULL WHERE assignee_id = $2 AND NOT completed
-         AND list_id IN (${mine} AND NOT (l.user_id = $2 AND l.visibility = 'private'))`,
+      `UPDATE list_items SET assignee_id = NULL WHERE assignee_id = $2 AND NOT completed AND list_id IN (${mine})`,
       [workspaceId, userId]);
     await client.query('DELETE FROM automations WHERE workspace_id = $1 AND created_by = $2', [workspaceId, userId]);
     await client.query('DELETE FROM notifications WHERE workspace_id = $1 AND user_id = $2', [workspaceId, userId]);
