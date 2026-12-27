@@ -45,10 +45,11 @@ module.exports = (authenticate, pool, bus) => {
   ws.get('/snapshot', role('guest'), handle(async (req, res) => {
     const wsId = Number(req.workspaceId);
     const me = req.user.id;
-    // Lists shared with me from workspaces I do not belong to come along in every snapshot.
+    // Lists from workspaces I do not belong to come along in every snapshot: ones shared
+    // with me, and my own (a private list I kept after leaving its workspace).
     const visible = `(p.workspace_id = $1 OR ((p.workspace_id IS NULL OR NOT EXISTS (
         SELECT 1 FROM workspace_members sm WHERE sm.workspace_id = p.workspace_id AND sm.user_id = $2))
-      AND EXISTS (SELECT 1 FROM list_shares sh WHERE sh.list_id = l.id AND sh.user_id = $2)))`;
+      AND (l.user_id = $2 OR EXISTS (SELECT 1 FROM list_shares sh WHERE sh.list_id = l.id AND sh.user_id = $2))))`;
     const [workspace, members, projects, tags, lists, items, goals, automations, views, notifications, plan, unread] = await Promise.all([
       pool.query('SELECT id, name, owner_id, created_at FROM workspaces WHERE id = $1', [wsId]),
       workspaceService.listMembers(pool, wsId),

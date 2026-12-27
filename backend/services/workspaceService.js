@@ -72,19 +72,22 @@ async function addMemberByEmail(pool, workspaceId, email, role) {
   return { user_id: userId, email: u.rows[0].email, role: safeRole };
 }
 
-// Offboarding: the person loses access to everything in the workspace, but their work stays.
+// Offboarding: the person loses access to what the workspace shared, but their work stays.
 // Lists they owned pass to the workspace owner and their open items become unassigned.
+// Their private lists are the exception: nobody else could see those, so they stay theirs.
 async function removeMember(pool, workspaceId, userId) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const mine = `SELECT l.id FROM lists l JOIN projects p ON p.id = l.project_id WHERE p.workspace_id = $1`;
     await client.query(
-      `UPDATE lists SET user_id = (SELECT owner_id FROM workspaces WHERE id = $1) WHERE user_id = $2 AND id IN (${mine})`,
+      `UPDATE lists SET user_id = (SELECT owner_id FROM workspaces WHERE id = $1)
+       WHERE user_id = $2 AND visibility <> 'private' AND id IN (${mine})`,
       [workspaceId, userId]);
     await client.query(`DELETE FROM list_shares WHERE user_id = $2 AND list_id IN (${mine})`, [workspaceId, userId]);
     await client.query(
-      `UPDATE list_items SET assignee_id = NULL WHERE assignee_id = $2 AND NOT completed AND list_id IN (${mine})`,
+      `UPDATE list_items SET assignee_id = NULL WHERE assignee_id = $2 AND NOT completed
+         AND list_id IN (${mine} AND NOT (l.user_id = $2 AND l.visibility = 'private'))`,
       [workspaceId, userId]);
     await client.query('DELETE FROM automations WHERE workspace_id = $1 AND created_by = $2', [workspaceId, userId]);
     await client.query('DELETE FROM notifications WHERE workspace_id = $1 AND user_id = $2', [workspaceId, userId]);

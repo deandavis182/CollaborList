@@ -128,6 +128,30 @@ describe('who can do what', () => {
     expect((await ok(api('owner', 'get', `/items/${item.id}`))).item.assignee_id).toBeNull();
     expect((await api('owner', 'delete', `/workspaces/${ws.id}/members/${people.owner.user.id}`)).status).toBe(400);
   });
+
+  test('a private list stays with the person who made it when they leave the workspace', async () => {
+    people.quitter = await ok(request(app).post('/api/auth/register').send({ email: `quitter${DOMAIN}`, password: 'Passw0rdA' }), 201);
+    const me = people.quitter.user.id;
+    await ok(api('owner', 'post', `/workspaces/${ws.id}/members`, { email: `quitter${DOMAIN}` }), 201);
+    const secret = await newList('quitter', { name: 'Diary', visibility: 'private' });
+    const item = await newItem('quitter', secret.id, { text: 'Dear diary', assignee_id: me });
+    const open = await newList('quitter', { name: 'Team notes' });
+    await ok(api('quitter', 'delete', `/workspaces/${ws.id}/members/${me}`));
+
+    // The owner inherits the shared list, never the private one.
+    expect((await ok(api('owner', 'get', `/lists/${open.id}`))).owner_id).toBe(people.owner.user.id);
+    expect((await api('owner', 'get', `/lists/${secret.id}`)).status).toBe(404);
+    expect((await api('owner', 'get', `/items/${item.id}`)).status).toBe(404);
+
+    // Its author keeps it, still assigned, and still finds it from their own workspace.
+    expect((await ok(api('quitter', 'get', `/lists/${secret.id}`))).owner_id).toBe(me);
+    expect((await ok(api('quitter', 'get', `/items/${item.id}`))).item.assignee_id).toBe(me);
+    const home = (await ok(api('quitter', 'get', '/workspaces')))[0];
+    const snap = await ok(api('quitter', 'get', `/workspaces/${home.id}/snapshot`));
+    expect(snap.lists.map((l) => l.id)).toContain(secret.id);
+    expect(snap.items.map((i) => i.id)).toContain(item.id);
+    expect(snap.lists.map((l) => l.id)).not.toContain(open.id);
+  });
 });
 
 describe('items', () => {
