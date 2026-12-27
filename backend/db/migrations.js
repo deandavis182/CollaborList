@@ -383,6 +383,37 @@ const migrations = [
       CREATE INDEX IF NOT EXISTS idx_invites_ws ON invites(workspace_id);
     `
   },
+  {
+    // 017 only found a home when the owner still had a workspace called "Personal".
+    // Anyone who renamed it (or never got one) kept project-less lists, which the app
+    // no longer shows. Use the oldest workspace they own, creating one if they own none.
+    name: '019_rehome_remaining_orphan_lists',
+    sql: `
+      INSERT INTO workspaces (name, owner_id)
+      SELECT 'Personal', u.id FROM users u
+      WHERE EXISTS (SELECT 1 FROM lists l WHERE l.user_id = u.id AND l.project_id IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.owner_id = u.id);
+
+      INSERT INTO workspace_members (workspace_id, user_id, role)
+      SELECT w.id, w.owner_id, 'owner' FROM workspaces w
+      WHERE EXISTS (SELECT 1 FROM lists l WHERE l.user_id = w.owner_id AND l.project_id IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id = w.id AND m.user_id = w.owner_id);
+
+      INSERT INTO projects (workspace_id, name)
+      SELECT h.id, 'General'
+      FROM (SELECT DISTINCT ON (owner_id) id, owner_id FROM workspaces ORDER BY owner_id, id) h
+      WHERE EXISTS (SELECT 1 FROM lists l WHERE l.user_id = h.owner_id AND l.project_id IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.workspace_id = h.id AND p.name = 'General');
+
+      -- Private, as in 017: until now only the owner and direct shares could see these.
+      UPDATE lists l SET visibility = 'private', project_id = (
+        SELECT p.id FROM projects p
+        WHERE p.name = 'General' AND p.workspace_id = (
+          SELECT w.id FROM workspaces w WHERE w.owner_id = l.user_id ORDER BY w.id LIMIT 1)
+        ORDER BY p.id LIMIT 1
+      ) WHERE l.project_id IS NULL AND l.user_id IS NOT NULL;
+    `
+  },
 ];
 
 // Resolves to the names of migrations that failed (empty when all applied).
