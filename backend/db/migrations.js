@@ -414,6 +414,14 @@ const migrations = [
       ) WHERE l.project_id IS NULL AND l.user_id IS NOT NULL;
     `
   },
+  {
+    // Lets a client that never heard back send a new item again without making a second one.
+    name: '020_item_client_key',
+    sql: `
+      ALTER TABLE list_items ADD COLUMN IF NOT EXISTS client_key VARCHAR(64);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_list_items_client_key ON list_items (created_by, client_key) WHERE client_key IS NOT NULL;
+    `
+  },
 ];
 
 // Resolves to the names of migrations that failed (empty when all applied).

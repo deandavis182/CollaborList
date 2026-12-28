@@ -189,28 +189,49 @@ async function notifyAssigned(ctx, access, item) {
 const automate = (ctx, access, event) => sideEffects('automation', () =>
   require('./automationService').run(ctx, access, event));
 
-async function insertItem(db, ctx, access, data) {
+async function insertItem(db, ctx, access, data, clientKey = null) {
   const v = { status: 'To do', completed: false, notes: '', priority: 0, parent_id: null, ...data };
   if (v.position === undefined) v.position = await nextPosition(db, access.listId, v.parent_id);
   const r = await db.query(
     `INSERT INTO list_items (list_id, text, notes, status, completed, completed_at, completed_by, priority, estimate,
-       position, parent_id, assignee_id, start_date, due_date, recur_unit, recur_interval, created_by)
-     VALUES ($1,$2,$3,$4,$5, CASE WHEN $5 THEN NOW() END, CASE WHEN $5 THEN $15::int END, $6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       position, parent_id, assignee_id, start_date, due_date, recur_unit, recur_interval, created_by, client_key)
+     VALUES ($1,$2,$3,$4,$5, CASE WHEN $5 THEN NOW() END, CASE WHEN $5 THEN $15::int END, $6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
      RETURNING id`,
     [access.listId, v.text, v.notes, v.status, v.completed, v.priority, v.estimate ?? null, v.position, v.parent_id,
-      v.assignee_id ?? null, v.start_date ?? null, v.due_date ?? null, v.recur_unit ?? null, v.recur_interval ?? null, ctx.user.id]
+      v.assignee_id ?? null, v.start_date ?? null, v.due_date ?? null, v.recur_unit ?? null, v.recur_interval ?? null, ctx.user.id, clientKey]
   );
   if (v.tags?.length) await setTags(db, r.rows[0].id, v.tags, access.workspaceId);
   return r.rows[0].id;
 }
 
+// A client that never heard back sends the same new item again, with the same key. It gets
+// the item it already made: nothing is added, announced or automated a second time.
+async function alreadyCreated(ctx, key) {
+  const seen = await ctx.pool.query('SELECT id FROM list_items WHERE created_by = $1 AND client_key = $2', [ctx.user.id, key]);
+  if (!seen.rows.length) return null;
+  const item = await fetchItem(ctx.pool, seen.rows[0].id);
+  if (!item) throw new HttpError(404, 'Item not found'); // deleted since
+  return item;
+}
+
 async function createItem(ctx, listId, input) {
   const access = await requireList(ctx.pool, listId, ctx.user.id, 'canEdit');
+  const key = input.client_key === undefined ? null : input.client_key;
+  if (key !== null && (typeof key !== 'string' || !/^[\w-]{1,64}$/.test(key))) throw new HttpError(400, 'Invalid client key');
   const data = normalize(input);
   if (data.text === undefined) throw new HttpError(400, 'Item text is required');
+  const before = key && await alreadyCreated(ctx, key);
+  if (before) return before;
   await checkAssignee(ctx.pool, access.listId, data.assignee_id);
   await checkParent(ctx.pool, access.listId, data.parent_id);
-  const id = await insertItem(ctx.pool, ctx, access, data);
+  let id;
+  try {
+    id = await insertItem(ctx.pool, ctx, access, data, key);
+  } catch (e) {
+    // The same request arriving twice at once: the unique index lets one in.
+    if (key && e.code === '23505') return alreadyCreated(ctx, key);
+    throw e;
+  }
   const item = await broadcastItem(ctx, id);
   await log(ctx, access, item, 'created');
   await notifyAssigned(ctx, access, item);

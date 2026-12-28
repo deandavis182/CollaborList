@@ -345,6 +345,27 @@ describe('items', () => {
     expect(next).toMatchObject({ due_date: day(1), priority: 2, recur_unit: 'week' });
   });
 
+  test('a new item sent twice with the same key is added once', async () => {
+    const l = await newList();
+    const body = { text: 'Eggs', client_key: 'tab1-0001' };
+    const first = await ok(api('member', 'post', `/lists/${l.id}/items`, body), 201);
+    events = [];
+    const again = await ok(api('member', 'post', `/lists/${l.id}/items`, body), 201);
+    expect(again).toEqual(first);
+    expect(events).toEqual([]); // nothing announced, logged or automated a second time
+    expect(first).not.toHaveProperty('client_key');
+    // The key is each person's own: someone else using the same one is not handed this item.
+    const theirs = await ok(api('owner', 'post', `/lists/${l.id}/items`, body), 201);
+    expect(theirs.id).not.toBe(first.id);
+    expect((await ok(api('member', 'get', `/lists/${l.id}/items`))).map((i) => i.id).sort()).toEqual([first.id, theirs.id].sort());
+    // Deleted in the meantime: the retry must not bring it back or make another.
+    await ok(api('member', 'delete', `/items/${first.id}`));
+    expect((await api('member', 'post', `/lists/${l.id}/items`, body)).status).toBe(404);
+    for (const client_key of ['', 7, 'x'.repeat(65)]) {
+      expect((await api('member', 'post', `/lists/${l.id}/items`, { text: 'Eggs', client_key })).status).toBe(400);
+    }
+  });
+
   test('bulk edit applies what it can and reports the rest', async () => {
     const mine = await newItem('owner', list.id);
     const secret = await newList('member', { visibility: 'private' }); const theirs = await newItem('member', secret.id);
