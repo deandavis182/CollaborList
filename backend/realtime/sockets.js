@@ -33,17 +33,23 @@ function attachSockets(io, { pool, bus, jwtSecret }) {
     }
   }
 
+  // Clients choose what they send. An error thrown in a handler would end the whole process.
+  const id = (value) => ((typeof value === 'number' || typeof value === 'string') && Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : null);
+
   io.on('connection', async (socket) => {
     // Register handlers before any await so nothing sent early is missed.
-    socket.on('presence-list', (listId) => {
+    socket.on('presence-list', (value) => {
+      const listId = id(value);
       // Never reveal which private list someone is looking at.
       const visible = listId != null && socket.rooms.has(`list-${listId}`) ? listId : null;
       presence.setCurrentList(socket.userId, visible);
       broadcastPresence(socket.userId);
     });
-    socket.on('typing', ({ itemId, listId, isTyping } = {}) => {
-      if (!socket.rooms.has(`list-${listId}`)) return;
-      socket.to(`list-${listId}`).emit(events.TYPING, { userId: socket.userId, itemId: Number(itemId), isTyping: Boolean(isTyping) });
+    socket.on('typing', (message) => {
+      const { itemId, listId, isTyping } = message && typeof message === 'object' ? message : {};
+      const room = `list-${id(listId)}`;
+      if (!socket.rooms.has(room)) return;
+      socket.to(room).emit(events.TYPING, { userId: socket.userId, itemId: Number(itemId), isTyping: Boolean(isTyping) });
     });
     socket.on('disconnect', async () => {
       try {
