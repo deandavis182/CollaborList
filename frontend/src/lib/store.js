@@ -9,7 +9,7 @@ import { today } from './dates'
  * If the network is down they queue in the outbox and go out when it returns.
  */
 const readJson = (k, fallback) => { try { return JSON.parse(localStorage.getItem(k)) ?? fallback } catch { return fallback } }
-const writeJson = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch (e) { console.warn('Could not save locally:', e) } }
+const writeJson = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true } catch (e) { console.warn('Could not save locally:', e); return false } }
 const byId = (rows) => Object.fromEntries(rows.map((r) => [r.id, r]))
 
 const EMPTY = {
@@ -20,7 +20,7 @@ const EMPTY = {
 export const useStore = create(() => ({
   user: session.user, workspaces: [], ...EMPTY,
   connected: false, loadError: null,
-  outbox: readJson('outbox', []),
+  outbox: [], // this tab's waiting changes; see "The outbox" below
   theme: localStorage.getItem('theme') || 'system',
   prefs: readJson('viewPrefs', {}),
   panelId: null, selection: new Set(), toasts: [], dialog: null, focusId: null,
@@ -83,6 +83,7 @@ export async function loadWorkspace(wsId, { quiet = false } = {}) {
   const seq = ++loadSeq
   if (!quiet) {
     set({ ...EMPTY, wsId, panelId: null, selection: new Set() })
+    await adopt() // so changes left waiting by the last visit show on the saved copy, even with no connection
     const cached = await kv.get(`snap-${session.user?.id}-${wsId}`)
     if (cached && seq === loadSeq && !get().ready) applySnapshot(wsId, cached)
   }
@@ -104,7 +105,7 @@ export const refresh = () => (get().wsId ? loadWorkspace(get().wsId, { quiet: tr
 // Someone else signing in on a shared device must not send, or see, what the last person left behind.
 export function claimDevice(userId) {
   if (localStorage.getItem('lastUser') !== String(userId)) {
-    saveOutbox([])
+    clearOutbox()
     localStorage.removeItem('lastWorkspace')
     kv.clear()
   }
@@ -169,23 +170,102 @@ export function removeItems(ids) {
 let tempId = -Date.now()
 const tempIds = new Map() // temp id → server id, for edits made before a new item was confirmed
 
-const saveOutbox = (outbox) => { writeJson('outbox', outbox); set({ outbox }) }
+// ── The outbox ──────────────────────────────────────────────────────────────
+// Changes that could not be sent yet. localStorage holds them for every open tab, so they survive
+// a reload; `outbox` in the store holds only this tab's. Each tab sends its own and nobody else's,
+// which is what stops two tabs sending the same change twice. A tab that closes leaves its changes
+// behind, and the next tab to look adopts them.
+const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+const TAB = uid()
+const MAX_TRIES = 5 // for a change the server keeps failing on (5xx)
+const tabLock = (tab) => `collaborlist-tab-${tab}`
+const locks = () => globalThis.navigator?.locks
+const stored = () => { const v = readJson('outbox', []); return Array.isArray(v) ? v : [] }
+let storageFailed = false
+// Always read, change, write: another tab may have added to the list since we last looked.
+const store = (change) => { if (!writeJson('outbox', change(stored()))) storageFailed = true }
+const stamp = (op) => ({ ...op, uid: op.uid || uid(), tab: TAB, user: op.user ?? session.user?.id ?? null, ...(op.kind === 'create' && !op.key ? { key: uid() } : {}) })
+
+// Held for as long as this tab lives, so other tabs can tell it is still here.
+let announced = false
+function announceTab() {
+  if (announced || !locks()) return
+  announced = true
+  locks().request(tabLock(TAB), () => new Promise(() => {}))
+}
+
+function addOp(op, { offline = false, first = false } = {}) {
+  announceTab()
+  const full = stamp({ ...op, offline: offline || get().outbox.some((o) => o.offline) })
+  store((all) => (first ? [full, ...all] : [...all, full]))
+  set((s) => ({ outbox: first ? [full, ...s.outbox] : [...s.outbox, full] }))
+}
+// By identity, never by position: the queue may have changed while a request was in the air.
+function dropOp(op) {
+  store((all) => all.filter((o) => o.uid !== op.uid))
+  set((s) => ({ outbox: s.outbox.filter((o) => o.uid !== op.uid) }))
+}
+function replaceOp(op, next) {
+  store((all) => all.map((o) => (o.uid === op.uid ? next : o)))
+  set((s) => ({ outbox: s.outbox.map((o) => (o.uid === op.uid ? next : o)) }))
+}
+function clearOutbox() {
+  writeJson('outbox', [])
+  set({ outbox: [] })
+}
 // Anything queued behind an offline change is waiting for the same reason.
-const queue = (op, offline = false) => saveOutbox([...get().outbox, { ...op, offline: offline || get().outbox.some((o) => o.offline) }])
+const queue = (op, offline = false) => addOp(op, { offline })
+
+// Take over what closed tabs left behind. Changes from before tabs were tracked count as left behind.
+let adoptedOnce = false
+async function adopt() {
+  announceTab()
+  const others = [...new Set(stored().filter((o) => o.tab !== TAB).map((o) => o.tab ?? null))]
+  if (!others.length) return
+  const take = (tab) => {
+    const taken = []
+    store((all) => all.map((o) => { if ((o.tab ?? null) !== tab) return o; const mine = stamp(o); taken.push(mine); return mine }))
+    // Older than anything this tab has queued, so they go first.
+    if (taken.length) set((s) => ({ outbox: [...taken, ...s.outbox] }))
+  }
+  if (!locks()) {
+    // No way to tell whether another tab is alive: take everything once, when this tab starts.
+    if (!adoptedOnce) others.forEach(take)
+  } else {
+    for (const tab of others) {
+      await locks().request(tabLock(tab ?? 'none'), { ifAvailable: true }, async (lock) => { if (lock) take(tab) })
+    }
+  }
+  adoptedOnce = true
+}
+
+// Drop what must not be sent: changes another tab cleared (someone else signed in), or made under another account.
+function prune() {
+  const kept = storageFailed ? null : new Set(stored().map((o) => o.uid))
+  const me = session.user?.id ?? null
+  for (const op of get().outbox) {
+    if ((kept && !kept.has(op.uid)) || (op.user != null && me != null && op.user !== me)) dropOp(op)
+  }
+}
+
 const creating = new Set() // temp ids whose creation is on its way to the server
+// What is still waiting for an item, laid over a copy that came from the server.
+const withWaiting = (item, id = item.id) => Object.assign({}, item, ...get().outbox.filter((o) => o.kind === 'update' && o.id === id).map((o) => derive(o.patch)))
 
 async function send(op) {
   if (op.kind === 'create') {
     const parent = op.data.parent_id < 0 ? tempIds.get(op.data.parent_id) : op.data.parent_id
-    const item = await api.post(`/lists/${op.listId}/items`, { ...op.data, ...(parent ? { parent_id: parent } : {}) })
+    // The key lets the server recognise this item if the answer is lost and it is sent again.
+    const item = await api.post(`/lists/${op.listId}/items`, { ...op.data, ...(parent ? { parent_id: parent } : {}), ...(op.key ? { client_key: op.key } : {}) })
     tempIds.set(op.tempId, item.id)
-    // Edits made while this was being created are queued behind it; keep showing them.
-    const later = get().outbox.filter((o) => o.kind === 'update' && o.id === op.tempId).map((o) => derive(o.patch))
     set((s) => ({
       items: Object.fromEntries(Object.entries(s.items).filter(([id]) => Number(id) !== op.tempId)),
       panelId: s.panelId === op.tempId ? item.id : s.panelId,
     }))
-    upsertItems([Object.assign({}, item, ...later)])
+    // Deleted while it was being created: the delete is queued behind this, so do not show it again.
+    if (get().outbox.some((o) => o.kind === 'delete' && o.id === op.tempId)) return item
+    // Edits made while this was being created are queued behind it; keep showing them.
+    upsertItems([withWaiting(item, op.tempId)])
     return item
   }
   const id = op.id < 0 ? tempIds.get(op.id) : op.id
@@ -196,10 +276,28 @@ async function send(op) {
   return item
 }
 
+// A waiting change was refused: show what the server actually has.
+async function undo(op) {
+  if (op.kind === 'create') { removeItems([op.tempId]); return }
+  const id = op.id < 0 ? tempIds.get(op.id) : op.id
+  if (!id) return
+  try {
+    const { item } = await api.get(`/items/${id}`)
+    upsertItems([withWaiting(item)])
+  } catch (e) {
+    if (e.status === 404) removeItems([id])
+  }
+}
+
+// Is there anything to send, here or left behind by a tab that may have closed?
+export const anyWaiting = () => get().outbox.length > 0 || stored().some((o) => o.tab !== TAB)
+
 let flushing = null
 export function flushOutbox() {
   if (flushing) return flushing
   flushing = (async () => {
+    await adopt()
+    prune()
     let sent = 0
     while (get().outbox.length) {
       const [op] = get().outbox
@@ -209,9 +307,15 @@ export function flushOutbox() {
         if (op.offline) sent += 1
       } catch (e) {
         if (e.offline || e.status === 401 || e.status === 429) break // try again later
-        toast(`One offline change could not be saved: ${e.message}`, { kind: 'error', ms: 9000 })
+        const tries = (op.tries || 0) + 1
+        // The server failing is not the server refusing: keep the change and try again later, a few times.
+        if (e.status >= 500 && tries < MAX_TRIES) { replaceOp(op, { ...op, tries }); break }
+        dropOp(op)
+        await undo(op)
+        toast(`One change could not be saved: ${e.message}`, { kind: 'error', ms: 9000 })
+        continue
       }
-      saveOutbox(get().outbox.slice(1))
+      dropOp(op)
     }
     if (sent && !get().outbox.length) toast(`Back online. ${sent} change${sent === 1 ? '' : 's'} saved.`)
   })().finally(() => { flushing = null })
@@ -224,13 +328,13 @@ export async function createItem(listId, data) {
   const siblings = Object.values(get().items).filter((i) => i.list_id === listId && i.parent_id === (data.parent_id ?? null))
   const position = data.position ?? siblings.reduce((m, i) => Math.max(m, i.position), 0) + 1024
   set((s) => ({ items: { ...s.items, [id]: { ...draftItem(id, listId, data), position } } }))
-  const op = { kind: 'create', tempId: id, listId, data }
+  const op = { kind: 'create', tempId: id, listId, data, key: uid() }
   if (get().outbox.length) { queue(op); flushOutbox(); return get().items[id] }
   creating.add(id)
   try {
     return await send(op)
   } catch (e) {
-    if (e.offline) { saveOutbox([{ ...op, offline: true }, ...get().outbox]); return get().items[id] }
+    if (e.offline) { addOp(op, { offline: true, first: true }); return get().items[id] }
     removeItems([id])
     toastError(e)
     return undefined
@@ -284,6 +388,12 @@ export async function deleteItems(ids) {
   const before = withChildren(ids).map((id) => get().items[id]).filter(Boolean)
   const roots = ids.filter((id) => !ids.includes(get().items[id]?.parent_id))
   removeItems(before.map((i) => i.id))
+  // Not on the server yet: the delete has to wait behind the item's creation.
+  if (roots.some((id) => id < 0)) {
+    roots.forEach((id) => queue({ kind: 'delete', id }))
+    flushOutbox()
+    return
+  }
   try {
     if (get().outbox.length) throw Object.assign(new Error('queued'), { offline: true })
     if (roots.length === 1) await send({ kind: 'delete', id: roots[0] })

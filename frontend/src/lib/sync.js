@@ -1,7 +1,7 @@
 import { io } from 'socket.io-client'
 import { session } from './api'
 import {
-  useStore, upsertItems, removeItems, reloadList, putEntity, refresh, loadBootstrap, loadWorkspace, flushOutbox, toast,
+  useStore, upsertItems, removeItems, reloadList, putEntity, refresh, loadBootstrap, loadWorkspace, flushOutbox, anyWaiting, toast,
 } from './store'
 
 let socket = null
@@ -23,7 +23,7 @@ function watchPage() {
   watching = true
   window.addEventListener('online', () => { if (socket) { socket.connect(); flushOutbox() } })
   // Covers a busy or restarting server, where no event says it is ready again.
-  setInterval(() => { if (socket && useStore.getState().outbox.length) flushOutbox() }, 20000)
+  setInterval(() => { if (socket && anyWaiting()) flushOutbox() }, 20000)
 }
 
 // A connection belongs to the person who opened it. When their session ends it must go,
