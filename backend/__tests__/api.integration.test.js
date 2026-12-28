@@ -7,6 +7,7 @@ const pool = require('../db/pool');
 const { createApp } = require('../app');
 const { runOverdueSweep } = require('../services/automationService');
 const { runDueNotices, emptyTrash } = require('../jobs/housekeeping');
+const { findDueItems } = require('../jobs/reminders');
 
 const JWT_SECRET = 'test-secret';
 const DOMAIN = '@api-int.test';
@@ -241,6 +242,33 @@ describe('items', () => {
     await ok(api('admin', 'post', '/me/notifications/read', {}));
     expect((await ok(api('admin', 'get', '/me/notifications'))).every((n) => n.read_at)).toBe(true);
   });
+
+  test('someone who can no longer open a list hears nothing more about its items', async () => {
+    const l = await newList('owner');
+    const blocker = await newItem('owner', l.id);
+    const item = await newItem('owner', l.id, { assignee_id: people.member.user.id, due_date: day(-1) });
+    await ok(api('owner', 'post', `/items/${item.id}/dependencies`, { depends_on_id: blocker.id }), 201);
+    await ok(api('owner', 'put', `/lists/${l.id}`, { visibility: 'private' }));
+    events = [];
+    await ok(api('owner', 'post', `/items/${item.id}/comments`, { body: 'Secret now' }), 201);
+    await ok(api('owner', 'put', `/items/${blocker.id}`, { completed: true }));
+    expect(await runDueNotices(pool, recorder())).toBe(0);
+    expect((await findDueItems(pool, new Date())).map((i) => i.id)).not.toContain(item.id);
+    const kinds = await pool.query('SELECT kind FROM notifications WHERE user_id = $1 AND item_id = $2', [people.member.user.id, item.id]);
+    expect(kinds.rows.map((r) => r.kind)).toEqual(['assigned']);
+    expect(events.filter((e) => e.room === `user-${people.member.user.id}` && e.event === 'notification')).toEqual([]);
+  });
+
+  test('comments on a private list are not announced to the rest of the workspace', async () => {
+    const secret = await newList('member', { visibility: 'private' });
+    const item = await newItem('member', secret.id);
+    await ok(api('admin', 'post', `/activity/workspace/${ws.id}/read`, {}));
+    events = [];
+    await ok(api('member', 'post', `/items/${item.id}/comments`, { body: 'Just for me, @admin' }), 201);
+    expect(events.filter((e) => e.event === 'activity-created').map((e) => e.room)).toEqual([`list-${secret.id}`]);
+    expect((await ok(api('admin', 'get', `/workspaces/${ws.id}/snapshot`))).unread_activity).toBe(0);
+    expect((await ok(api('admin', 'get', `/activity/workspace/${ws.id}`))).unread).toBe(0);
+  });
 });
 
 describe('automations', () => {
@@ -275,6 +303,17 @@ describe('automations', () => {
     expect((await api('admin', 'put', `/automations/${a.id}`, { actions: [{ type: 'set_priority', value: 1 }] })).status).toBe(403);
     await ok(api('admin', 'put', `/automations/${a.id}`, { enabled: false }));
     expect((await api('admin', 'put', `/automations/${a.id}`, { enabled: true })).status).toBe(403);
+  });
+
+  test('an admin cannot switch someone else\'s rule back on, however the request is worded', async () => {
+    const a = await rule({ trigger: { type: 'item_created' }, actions: [{ type: 'set_priority', value: 4 }] }, 'member');
+    await ok(api('admin', 'put', `/automations/${a.id}`, { enabled: false }));
+    for (const enabled of [0, null, '', 'yes']) {
+      expect((await api('admin', 'put', `/automations/${a.id}`, { enabled })).status).toBe(403);
+    }
+    const saved = (await ok(api('owner', 'get', `/workspaces/${ws.id}/snapshot`))).automations.find((x) => x.id === a.id);
+    expect(saved.enabled).toBe(false);
+    expect((await ok(api('member', 'put', `/automations/${a.id}`, { enabled: true }))).enabled).toBe(true);
   });
 
   test('overdue rules fire once per due date; due notices go out once', async () => {

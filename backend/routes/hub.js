@@ -224,7 +224,7 @@ module.exports = (authenticate, pool, bus) => {
     if (!isAuthor && ROLE_ORDER[r] < ROLE_ORDER.admin) throw new HttpError(403, 'Only the author or an admin can change this automation');
     const editing = ['name', 'trigger', 'actions', 'project_id', 'list_id'].some((k) => req.body[k] !== undefined);
     if (editing && !isAuthor) throw new HttpError(403, 'Only the author can edit what this automation does');
-    if (req.body.enabled && !isAuthor) throw new HttpError(403, 'Only the author can switch this automation on');
+    if (!isAuthor && req.body.enabled !== undefined && req.body.enabled !== false) throw new HttpError(403, 'Only the author can switch this automation on');
     const next = { ...row, ...req.body };
     const a = automationService.validate(next);
     const { projectId, listId } = editing ? await automationScope(next, row.workspace_id, req.user.id) : { projectId: row.project_id, listId: row.list_id };

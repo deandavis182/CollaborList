@@ -93,4 +93,12 @@ async function listAudience(pool, listId) {
   return r.rows.map((x) => x.id);
 }
 
-module.exports = { canViewListSql, getListAccess, getItemAccess, requireList, requireItem, listAudience };
+async function canViewItem(pool, itemId, userId) {
+  const r = await pool.query(
+    `SELECT 1 FROM list_items li JOIN lists l ON l.id = li.list_id WHERE li.id = $1 AND ${canViewListSql('$2')}`,
+    [itemId, userId]
+  );
+  return r.rows.length > 0;
+}
+
+module.exports = { canViewListSql, getListAccess, getItemAccess, requireList, requireItem, listAudience, canViewItem };

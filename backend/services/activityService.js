@@ -66,6 +66,7 @@ async function unreadCount(pool, workspaceId, userId) {
     `SELECT COUNT(*)::int AS count
      FROM activity a
      WHERE a.workspace_id = $1
+       AND (a.list_id IS NULL OR EXISTS (SELECT 1 FROM lists l WHERE l.id = a.list_id AND ${canViewListSql('$2')}))
        AND a.created_at > COALESCE(
          (SELECT last_seen_activity FROM workspace_members WHERE workspace_id = $1 AND user_id = $2),
          '-infinity'::timestamp

@@ -4,6 +4,7 @@ const path = require('path');
 const { UPLOAD_DIR } = require('../lib/uploads');
 const { runOverdueSweep } = require('../services/automationService');
 const inbox = require('../services/inbox');
+const { canViewListSql } = require('../services/access');
 
 const TRASH_DAYS = 30;
 
@@ -13,6 +14,7 @@ async function runDueNotices(pool, bus) {
     `SELECT li.id, li.assignee_id, p.workspace_id, (li.due_date::date < CURRENT_DATE) AS overdue
      FROM list_items li JOIN lists l ON l.id = li.list_id JOIN projects p ON p.id = l.project_id
      WHERE li.assignee_id IS NOT NULL AND NOT li.completed AND li.deleted_at IS NULL AND NOT l.archived
+       AND ${canViewListSql('li.assignee_id')}
        AND li.due_date::date BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE
        AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.item_id = li.id AND n.user_id = li.assignee_id
                        AND n.kind = CASE WHEN li.due_date::date < CURRENT_DATE THEN 'overdue' ELSE 'due' END

@@ -1,6 +1,7 @@
 'use strict';
 const notificationService = require('../services/notificationService');
 const pushService = require('../services/pushService');
+const { canViewListSql } = require('../services/access');
 
 // Query items due within the next 24h (or overdue) that still need a reminder.
 // Joins list → project → workspace for the deep link. Derives `kind` in SQL.
@@ -23,7 +24,8 @@ async function findDueItems(pool, now) {
        AND li.deleted_at IS NULL
        AND li.reminder_sent = FALSE
        AND li.due_date IS NOT NULL
-       AND li.due_date <= $1::timestamptz + interval '24 hours'`,
+       AND li.due_date <= $1::timestamptz + interval '24 hours'
+       AND ${canViewListSql('li.assignee_id')}`,
     [now]
   );
   return result.rows;

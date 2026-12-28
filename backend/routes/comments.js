@@ -83,7 +83,7 @@ module.exports = (authenticateToken, sanitize, emit) => {
             target:  { itemId: Number(req.params.id), commentId: comment.id },
             meta:    {},
           });
-          emit.workspace(workspaceId, events.ACTIVITY_CREATED, row);
+          emit.list(access.listId, events.ACTIVITY_CREATED, row);
 
           // Fetch item text + assignee for push notifications
           const itemRow = await pool.query('SELECT text, assignee_id FROM list_items WHERE id = $1', [req.params.id]);
@@ -93,9 +93,9 @@ module.exports = (authenticateToken, sanitize, emit) => {
           // Resolve @mentions
           const handles = commentService.parseMentions(body);
           const mentionedUserIds = new Set();
+          // Only people who can open the list: a mention or a notice must not reveal a private one.
+          const audience = new Set(await listAudience(pool, access.listId));
           if (handles.length > 0) {
-            // Only people who can open the list: a mention must not reveal a private one.
-            const audience = new Set(await listAudience(pool, access.listId));
             const members = (await workspaceService.listMembers(pool, workspaceId)).filter((m) => audience.has(m.user_id));
             for (const member of members) {
               // Skip self-mentions
@@ -114,7 +114,7 @@ module.exports = (authenticateToken, sanitize, emit) => {
                   target:  { itemId: Number(req.params.id), commentId: comment.id },
                   meta:    { mentionedUserId: member.user_id },
                 });
-                emit.workspace(workspaceId, events.ACTIVITY_CREATED, mentionRow);
+                emit.list(access.listId, events.ACTIVITY_CREATED, mentionRow);
                 mentionedUserIds.add(member.user_id);
 
                 try {
@@ -137,7 +137,7 @@ module.exports = (authenticateToken, sanitize, emit) => {
           // Notify item assignee as a watcher; exclude if already @mentioned above
           // (notificationService still skips actor===recipient internally for the self-comment case)
           try {
-            const watcherIds = (assigneeId && !mentionedUserIds.has(assigneeId)) ? [assigneeId] : [];
+            const watcherIds = (assigneeId && audience.has(assigneeId) && !mentionedUserIds.has(assigneeId)) ? [assigneeId] : [];
             for (const userId of watcherIds) {
               await inbox.notify(pool, bus, {
                 userId, actorId: req.user.id, workspaceId,

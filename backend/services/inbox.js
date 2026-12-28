@@ -1,5 +1,6 @@
 'use strict';
 // In-app notifications. Push (OS-level) delivery stays in notificationService.
+const { canViewListSql, canViewItem } = require('./access');
 
 const SELECT = `
   SELECT n.id, n.user_id, n.workspace_id, n.item_id, n.actor_id, n.kind, n.body, n.read_at, n.created_at,
@@ -12,6 +13,8 @@ const SELECT = `
 
 async function notify(pool, bus, { userId, actorId = null, workspaceId, itemId = null, kind, body = null }) {
   if (userId == null || (actorId != null && Number(userId) === Number(actorId))) return null;
+  // Nothing about an item goes to someone who can no longer open its list.
+  if (itemId != null && !(await canViewItem(pool, itemId, userId))) return null;
   const ins = await pool.query(
     `INSERT INTO notifications (user_id, workspace_id, item_id, actor_id, kind, body)
      VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
@@ -23,7 +26,6 @@ async function notify(pool, bus, { userId, actorId = null, workspaceId, itemId =
 }
 
 async function listFor(pool, userId, limit = 100) {
-  const { canViewListSql } = require('./access');
   const r = await pool.query(
     `${SELECT} WHERE n.user_id = $1 AND (n.item_id IS NULL OR (li.deleted_at IS NULL AND ${canViewListSql('$1')}))
      ORDER BY n.id DESC LIMIT $2`,
