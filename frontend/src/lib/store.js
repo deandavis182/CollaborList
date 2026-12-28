@@ -359,7 +359,8 @@ export function putEntity({ type, upsert, remove }) {
   const key = type === 'members' ? 'user_id' : 'id'
   set((s) => {
     const rows = s[type]
-    if (!rows) return {}
+    // Updates arrive for every workspace this person is in, not only the one on screen.
+    if (!rows || (upsert?.workspace_id && upsert.workspace_id !== s.wsId)) return {}
     if (remove) return { [type]: rows.filter((r) => r[key] !== remove) }
     const exists = rows.some((r) => r[key] === upsert[key])
     if (!exists && type === 'members') return {}

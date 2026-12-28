@@ -66,7 +66,8 @@ module.exports = (authenticateToken, upload, bus = nullBus) => {
       const att = await attachmentService.getById(pool, req.params.id);
       if (!att) return res.status(404).json({ error: 'Not found' });
       const access = await getItemAccess(pool, att.item_id, user.id);
-      if (!access.found || !access.canView) return res.status(403).json({ error: 'Not authorized' });
+      if (!access.found) return res.status(404).json({ error: 'Not found' });
+      if (!access.canView) return res.status(403).json({ error: 'Not authorized' });
 
       const filePath = path.join(UPLOAD_DIR, att.storage_key);
       res.setHeader('Content-Type', att.mime_type);

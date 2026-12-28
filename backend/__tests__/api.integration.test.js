@@ -139,6 +139,7 @@ describe('who can do what', () => {
     const secret = await ok(api('quitter', 'post', '/lists', { name: 'Diary', visibility: 'private', project_id: corner.id }), 201);
     const item = await newItem('quitter', secret.id, { text: 'Dear diary', assignee_id: me, tags: [tag.id] });
     const open = await newList('quitter', { name: 'Team notes' });
+    const goal = await ok(api('quitter', 'post', `/workspaces/${ws.id}/goals`, { name: 'Write daily', metric: 'tasks', list_id: secret.id }), 201);
     await ok(api('quitter', 'delete', `/workspaces/${ws.id}/members/${me}`));
 
     // The owner inherits the shared list, never the private one.
@@ -157,10 +158,136 @@ describe('who can do what', () => {
     expect(snap.lists.map((l) => l.id)).toContain(secret.id);
     expect(snap.items.map((i) => i.id)).toContain(item.id);
     expect(snap.lists.map((l) => l.id)).not.toContain(open.id);
+    // A goal on that list goes along, still tied to it.
+    expect(snap.goals.find((g) => g.id === goal.id)).toMatchObject({ list_id: secret.id, owner_id: me });
+    expect((await ok(api('owner', 'get', `/workspaces/${ws.id}/snapshot`))).goals.map((g) => g.id)).not.toContain(goal.id);
+  });
+});
+
+describe('what a private list gives away', () => {
+  const scoped = async (who, listId) => ({
+    goal: await ok(api(who, 'post', `/workspaces/${ws.id}/goals`, { name: 'Ring fund', metric: 'tasks', list_id: listId }), 201),
+    rule: await ok(api(who, 'post', `/workspaces/${ws.id}/automations`, {
+      name: 'Ring plan', list_id: listId, trigger: { type: 'item_created' }, actions: [{ type: 'comment', value: 'Hide the ring' }],
+    }), 201),
+  });
+  const snapshot = async (who) => ok(api(who, 'get', `/workspaces/${ws.id}/snapshot`));
+  const told = (who) => events.filter((e) => e.room === `user-${people[who].user.id}` || e.room === `workspace-${ws.id}`);
+
+  test('its goals and automations are only for people who can open it', async () => {
+    const secret = await newList('member', { visibility: 'private' });
+    events = [];
+    const { goal, rule } = await scoped('member', secret.id);
+    await newItem('member', secret.id); // runs the rule, which announces its new run count
+    await ok(api('member', 'put', `/goals/${goal.id}`, { description: 'For the ring' }));
+    for (const who of ['owner', 'admin', 'guest']) {
+      expect(JSON.stringify(await snapshot(who))).not.toMatch(/ring/i);
+      expect(JSON.stringify(told(who))).not.toMatch(/ring/i);
+    }
+    for (const path of [`/goals/${goal.id}`, `/automations/${rule.id}`]) {
+      expect((await api('owner', 'put', path, { name: 'x', enabled: false })).status).toBe(404);
+      expect((await api('owner', 'delete', path)).status).toBe(404);
+    }
+    const mine = await snapshot('member');
+    expect(mine.goals.map((g) => g.id)).toContain(goal.id);
+    expect(mine.automations.find((a) => a.id === rule.id).run_count).toBe(1);
+    expect(JSON.stringify(told('member'))).toMatch(/Ring fund.*Ring plan/);
+
+    // Someone the list is shared with sees them too.
+    await ok(api('member', 'post', `/lists/${secret.id}/share`, { email: `admin${DOMAIN}`, permission: 'view' }), 201);
+    expect((await snapshot('admin')).goals.map((g) => g.id)).toContain(goal.id);
+  });
+
+  test('attaching a goal to a private list takes it away from everyone else', async () => {
+    const secret = await newList('member', { visibility: 'private' });
+    const goal = await ok(api('member', 'post', `/workspaces/${ws.id}/goals`, { name: 'Open goal', metric: 'tasks' }), 201);
+    expect((await snapshot('owner')).goals.map((g) => g.id)).toContain(goal.id);
+    events = [];
+    await ok(api('member', 'put', `/goals/${goal.id}`, { list_id: secret.id, name: 'Now secret' }));
+    expect(told('owner').map((e) => e.data)).toEqual([{ type: 'goals', remove: goal.id }]);
+    expect((await snapshot('owner')).goals.map((g) => g.id)).not.toContain(goal.id);
+  });
+
+  test('deleting a list or project never leaves a progress goal counting the whole workspace', async () => {
+    const secret = await newList('member', { visibility: 'private' });
+    const { goal } = await scoped('member', secret.id);
+    const savings = await ok(api('member', 'post', `/workspaces/${ws.id}/goals`, { name: 'Ring savings', metric: 'number', list_id: secret.id }), 201);
+    await ok(api('member', 'delete', `/lists/${secret.id}`));
+    const doomed = await ok(api('owner', 'post', `/workspaces/${ws.id}/projects`, { name: 'Doomed' }), 201);
+    const inside = await newList('owner', { project_id: doomed.id });
+    const { goal: byList } = await scoped('owner', inside.id);
+    const byProject = await ok(api('owner', 'post', `/workspaces/${ws.id}/goals`, { name: 'P', metric: 'tasks', project_id: doomed.id }), 201);
+    const money = await ok(api('owner', 'post', `/workspaces/${ws.id}/goals`, { name: 'Money', metric: 'number', project_id: doomed.id }), 201);
+    await ok(api('owner', 'delete', `/projects/${doomed.id}`));
+    const left = (await pool.query('SELECT id, project_id, list_id FROM goals WHERE id = ANY($1)', [[goal.id, savings.id, byList.id, byProject.id, money.id]])).rows;
+    expect(left).toEqual([{ id: money.id, project_id: null, list_id: null }]); // a number someone tracks by hand still makes sense
+  });
+
+  test('deleting a workspace moves other people\'s private lists to a workspace of their own', async () => {
+    const team = await ok(api('owner', 'post', '/workspaces', { name: 'Short lived' }), 201);
+    for (const who of ['member', 'admin']) await ok(api('owner', 'post', `/workspaces/${team.id}/members`, { email: who + DOMAIN }), 201);
+    const p = await ok(api('owner', 'post', `/workspaces/${team.id}/projects`, { name: 'P' }), 201);
+    const make = (who, visibility) => newList(who, { project_id: p.id, visibility });
+    const [diary, adminDiary, shared, ownersOwn] = [await make('member', 'private'), await make('admin', 'private'), await make('member', 'workspace'), await make('owner', 'private')];
+    const item = await newItem('member', diary.id, { text: 'Dear diary' });
+    const goal = await ok(api('member', 'post', `/workspaces/${team.id}/goals`, { name: 'Write daily', metric: 'tasks', list_id: diary.id }), 201);
+
+    expect((await api('member', 'delete', `/workspaces/${team.id}`)).status).toBe(403);
+    await ok(api('owner', 'delete', `/workspaces/${team.id}`));
+
+    const moved = await ok(api('member', 'get', `/lists/${diary.id}`));
+    expect(moved).toMatchObject({ owner_id: people.member.user.id, visibility: 'private' });
+    expect(moved.workspace_id).not.toBe(team.id);
+    const home = await ok(api('member', 'get', `/workspaces/${moved.workspace_id}/snapshot`));
+    expect(home.workspace.owner_id).toBe(people.member.user.id);
+    expect(home.items.map((i) => i.id)).toContain(item.id);
+    expect(home.goals.find((g) => g.id === goal.id)).toMatchObject({ list_id: diary.id, owner_id: people.member.user.id });
+    await ok(api('admin', 'get', `/lists/${adminDiary.id}`));
+    expect((await api('owner', 'get', `/lists/${diary.id}`)).status).toBe(404);
+    const gone = await pool.query('SELECT id FROM lists WHERE id = ANY($1)', [[shared.id, ownersOwn.id]]);
+    expect(gone.rows).toEqual([]);
   });
 });
 
 describe('items', () => {
+  test('an item in Trash cannot be changed until it is restored', async () => {
+    const l = await newList();
+    const item = await newItem('owner', l.id);
+    const other = await newItem('owner', l.id);
+    const waiting = await newItem('owner', l.id);
+    await ok(api('owner', 'post', `/items/${waiting.id}/dependencies`, { depends_on_id: item.id }), 201);
+    const comment = await ok(api('owner', 'post', `/items/${item.id}/comments`, { body: 'Before' }), 201);
+    const time = await ok(api('owner', 'post', `/items/${item.id}/time`, { minutes: 5 }), 201);
+    const png = Buffer.from('89504e470d0a1a0a', 'hex');
+    const attach = () => request(app).post(`/api/items/${item.id}/attachments`).set('X-CSRF-Token', '1')
+      .set('Authorization', `Bearer ${people.owner.token}`).attach('file', png, { filename: 'a.png', contentType: 'image/png' });
+    const file = await ok(attach(), 201);
+    await ok(api('owner', 'delete', `/items/${item.id}`));
+
+    for (const [method, url, body] of [
+      ['get', `/items/${item.id}`], ['put', `/items/${item.id}`, { text: 'x' }], ['delete', `/items/${item.id}`],
+      ['get', `/items/${item.id}/comments`], ['post', `/items/${item.id}/comments`, { body: 'x' }], ['delete', `/comments/${comment.id}`],
+      ['post', `/items/${item.id}/time`, { minutes: 5 }], ['delete', `/time/${time.id}`],
+      ['put', `/items/${item.id}/fields`, { key: 'cost', type: 'number', value: 5 }],
+      ['get', `/items/${item.id}/attachments`], ['get', `/attachments/${file.id}/download`], ['delete', `/attachments/${file.id}`],
+      ['post', `/items/${item.id}/dependencies`, { depends_on_id: other.id }], ['post', `/items/${other.id}/dependencies`, { depends_on_id: item.id }],
+      ['delete', `/items/${item.id}/dependencies/${other.id}`],
+    ]) expect([method, url, (await api('owner', method, url, body)).status]).toEqual([method, url, 404]);
+    expect((await attach()).status).toBe(404);
+    await ok(api('owner', 'put', `/me/plan/${day(0)}`, { item_ids: [item.id, other.id] }));
+    expect((await pool.query('SELECT item_id FROM day_plans WHERE user_id = $1 AND plan_date = $2', [people.owner.user.id, day(0)])).rows).toEqual([{ item_id: other.id }]);
+    expect((await ok(api('owner', 'get', `/items/${waiting.id}`))).item.blocked_by).toEqual([]);
+
+    // Restoring brings everything back, and tells people the waiting item is blocked again.
+    events = [];
+    await ok(api('owner', 'post', `/items/${item.id}/restore`));
+    const back = await ok(api('owner', 'get', `/items/${item.id}`));
+    expect([back.comments.length, back.time_entries.length, back.attachments.length]).toEqual([1, 1, 1]);
+    const upserts = events.filter((e) => e.event === 'items').flatMap((e) => e.data.upsert);
+    expect(upserts.find((i) => i.id === waiting.id).blocked_by).toEqual([item.id]);
+    await ok(api('owner', 'delete', `/attachments/${file.id}`));
+  });
+
   test('text keeps its punctuation, and dates stay the same calendar day', async () => {
     const item = await newItem('owner', list.id, { text: `Mom's "big" (red) [list]; <b>`, due_date: '2027-03-14', start_date: '2027-03-10', estimate: 2.5, priority: 3 });
     expect(item).toMatchObject({ text: `Mom's "big" (red) [list]; <b>`, due_date: '2027-03-14', start_date: '2027-03-10', estimate: 2.5, priority: 3 });
@@ -314,6 +441,24 @@ describe('automations', () => {
     const saved = (await ok(api('owner', 'get', `/workspaces/${ws.id}/snapshot`))).automations.find((x) => x.id === a.id);
     expect(saved.enabled).toBe(false);
     expect((await ok(api('member', 'put', `/automations/${a.id}`, { enabled: true }))).enabled).toBe(true);
+  });
+
+  test('overdue rules leave lists their author cannot edit alone, and record no failure', async () => {
+    const secret = await newList('member', { visibility: 'private' });
+    const hidden = await newItem('member', secret.id, { due_date: day(-1) });
+    const open = await newItem('member', (await newList('member')).id, { due_date: day(-1) });
+    const a = await rule({ trigger: { type: 'item_overdue' }, actions: [{ type: 'set_priority', value: 4 }, { type: 'notify', value: people.member.user.id }] });
+    await runOverdueSweep(pool, recorder());
+    const runs = async () => (await pool.query('SELECT item_id FROM automation_overdue_runs WHERE automation_id = $1', [a.id])).rows.map((r) => r.item_id);
+    expect(await runs()).toContain(open.id);
+    expect(await runs()).not.toContain(hidden.id);
+    expect((await pool.query('SELECT last_error FROM automations WHERE id = $1', [a.id])).rows[0].last_error).toBeNull();
+    expect((await pool.query("SELECT 1 FROM notifications WHERE item_id = $1 AND kind = 'automation'", [hidden.id])).rows).toEqual([]);
+    // Once the author may edit the list, the rule applies there as well.
+    await ok(api('member', 'post', `/lists/${secret.id}/share`, { email: `owner${DOMAIN}`, permission: 'edit' }), 201);
+    await runOverdueSweep(pool, recorder());
+    expect(await runs()).toContain(hidden.id);
+    await ok(api('owner', 'delete', `/automations/${a.id}`));
   });
 
   test('overdue rules fire once per due date; due notices go out once', async () => {

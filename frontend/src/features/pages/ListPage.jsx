@@ -45,7 +45,7 @@ export function ListPage() {
   useItemParam()
   const id = Number(useParams().listId)
   const list = useStore((s) => s.lists[id])
-  const { members, online, projects, user } = useStore()
+  const { members, online, projects, user, goals } = useStore()
   const listIds = useMemo(() => [id], [id])
   const { done, total } = useCounts(listIds)
   const [naming, setNaming] = useState(false)
@@ -57,7 +57,7 @@ export function ListPage() {
   const here = online.filter((o) => o.list_id === id && o.user_id !== user?.id).map((o) => members.find((m) => m.user_id === o.user_id)).filter(Boolean)
   const canEdit = list.can_edit && !list.archived
   const checklist = list.kind === 'checklist'
-  const remove = () => openDialog('confirm', { title: `Delete “${list.name}”?`, body: `Its ${total} item${total === 1 ? '' : 's'} will be deleted for everyone. This cannot be undone. Archive it instead if you may need it again.`, action: 'Delete list', run: async () => { await api.del(`/lists/${id}`); navigate(`/w/${useStore.getState().wsId}`); dropList(id); toast('List deleted') } })
+  const remove = () => openDialog('confirm', { title: `Delete “${list.name}”?`, body: `Its ${total} item${total === 1 ? '' : 's'} will be deleted for everyone${goals.some((g) => g.list_id === id && (g.metric === 'tasks' || list.visibility === 'private')) ? ', along with the goals that track it' : ''}. This cannot be undone. Archive it instead if you may need it again.`, action: 'Delete list', run: async () => { await api.del(`/lists/${id}`); navigate(`/w/${useStore.getState().wsId}`); dropList(id); toast('List deleted') } })
 
   return (
     <div className={cx('mx-auto w-full px-4 pb-28 pt-4 md:px-8 md:pb-10 md:pt-6', checklist ? 'max-w-5xl' : 'max-w-[1500px]')}>

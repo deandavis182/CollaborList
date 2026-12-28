@@ -113,7 +113,7 @@ function ProjectDialog({ projectId, onClose }) {
   const go = useGo()
   const save = (e) => { e.preventDefault(); attempt(async () => { const body = { name: name.trim(), color, icon: icon || null }; const r = p ? await api.put(`/projects/${p.id}`, body) : await api.post(`/workspaces/${wsId}/projects`, body); putEntity({ type: 'projects', upsert: r }); onClose(); if (!p) go(`p/${r.id}`) }) }
   const inside = Object.values(lists).filter((l) => l.project_id === projectId)
-  const remove = () => openDialog('confirm', { title: `Delete “${p.name}”?`, body: inside.length ? `This deletes its ${inside.length} list${inside.length === 1 ? '' : 's'} and everything in them, for everyone. It cannot be undone. Archive it instead if you may need it again.` : 'The project is empty.', action: 'Delete project', run: async () => { await api.del(`/projects/${p.id}`); go(''); inside.forEach((l) => dropList(l.id)); putEntity({ type: 'projects', remove: p.id }) } })
+  const remove = () => openDialog('confirm', { title: `Delete “${p.name}”?`, body: inside.length ? `This deletes its ${inside.length} list${inside.length === 1 ? '' : 's'} and everything in them, for everyone, along with goals that track their progress. It cannot be undone. Archive it instead if you may need it again.` : 'The project is empty.', action: 'Delete project', run: async () => { await api.del(`/projects/${p.id}`); go(''); inside.forEach((l) => dropList(l.id)); putEntity({ type: 'projects', remove: p.id }) } })
   return (
     <Dialog title={p ? 'Project settings' : 'New project'} onClose={onClose}>
       <form onSubmit={save} className="space-y-4">

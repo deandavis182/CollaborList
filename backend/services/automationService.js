@@ -8,6 +8,8 @@
 const { HttpError } = require('../lib/http');
 const { cleanText } = require('../lib/text');
 const inbox = require('./inbox');
+const { canEditListSql } = require('./access');
+const { announceScoped } = require('./listScope');
 
 const MAX_DEPTH = 3;
 const TRIGGERS = ['item_created', 'item_completed', 'status_changed', 'priority_changed', 'item_assigned', 'item_overdue'];
@@ -72,7 +74,7 @@ async function execute(ctx, access, rule, item, depth = 0) {
   const updated = await ctx.pool.query(
     'UPDATE automations SET run_count = run_count + 1, last_run_at = NOW(), last_error = $2 WHERE id = $1 RETURNING *',
     [rule.id, error]);
-  if (updated.rows.length) ctx.bus.workspace(rule.workspace_id, 'entity', { type: 'automations', upsert: updated.rows[0] });
+  if (updated.rows.length) await announceScoped(ctx.pool, ctx.bus, 'automations', updated.rows[0]);
 }
 
 async function perform(items, ctx, access, item, { type, value }) {
@@ -109,6 +111,7 @@ async function perform(items, ctx, access, item, { type, value }) {
 }
 
 // Called on a timer: fire "item is overdue" rules once per item per due date.
+// As in run(), lists the rule's author cannot edit are skipped.
 async function runOverdueSweep(pool, bus) {
   const due = (await pool.query(
     `SELECT a.id AS automation_id, li.id AS item_id, li.due_date::date AS due_date, p.id AS project_id, a.workspace_id
@@ -116,7 +119,7 @@ async function runOverdueSweep(pool, bus) {
      JOIN projects p ON p.workspace_id = a.workspace_id AND (a.project_id IS NULL OR a.project_id = p.id)
      JOIN lists l ON l.project_id = p.id AND NOT l.archived AND (a.list_id IS NULL OR a.list_id = l.id)
      JOIN list_items li ON li.list_id = l.id AND NOT li.completed AND li.deleted_at IS NULL AND li.due_date < CURRENT_DATE
-     WHERE a.enabled AND a.trigger->>'type' = 'item_overdue'
+     WHERE a.enabled AND a.trigger->>'type' = 'item_overdue' AND ${canEditListSql('a.created_by')}
        AND NOT EXISTS (SELECT 1 FROM automation_overdue_runs r WHERE r.automation_id = a.id AND r.item_id = li.id AND r.due_date = li.due_date::date)
      LIMIT 200`)).rows;
   const items = require('./itemService');

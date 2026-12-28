@@ -19,6 +19,15 @@ function canViewListSql(userParam, l = 'l') {
       WHERE acp.id = ${l}.project_id AND acm.user_id = ${userParam})))`;
 }
 
+// Same, for changing the list's items. Mirrors `canEdit` in flags().
+function canEditListSql(userParam, l = 'l') {
+  return `(${l}.user_id = ${userParam}
+    OR EXISTS (SELECT 1 FROM list_shares ace WHERE ace.list_id = ${l}.id AND ace.user_id = ${userParam} AND ace.permission = 'edit')
+    OR (${l}.visibility = 'workspace' AND EXISTS (
+      SELECT 1 FROM projects aep JOIN workspace_members aem ON aem.workspace_id = aep.workspace_id
+      WHERE aep.id = ${l}.project_id AND aem.user_id = ${userParam} AND aem.role IN ('owner','admin','member'))))`;
+}
+
 const ROLE_JOINS = (listAlias, userParam) => `
   LEFT JOIN list_shares ls ON ls.list_id = ${listAlias}.id AND ls.user_id = ${userParam}
   LEFT JOIN projects p ON p.id = ${listAlias}.project_id
@@ -53,12 +62,13 @@ async function getListAccess(pool, listId, userId) {
   };
 }
 
-async function getItemAccess(pool, itemId, userId) {
+// An item in Trash is treated as not there, unless `trashed` asks for it (restoring).
+async function getItemAccess(pool, itemId, userId, { trashed = false } = {}) {
   const r = await pool.query(
     `SELECT l.user_id AS owner_id, ls.permission, li.list_id, l.visibility, wm.role AS ws_role,
             l.project_id, p.workspace_id
      FROM list_items li JOIN lists l ON l.id = li.list_id ${ROLE_JOINS('l', '$2')}
-     WHERE li.id = $1`,
+     WHERE li.id = $1${trashed ? '' : ' AND li.deleted_at IS NULL'}`,
     [itemId, userId]
   );
   if (!r.rows.length) return { ...NONE };
@@ -77,8 +87,8 @@ async function requireList(pool, listId, userId, need = 'canView') {
   if (!a[need]) throw new HttpError(403, 'You do not have permission to change this list');
   return a;
 }
-async function requireItem(pool, itemId, userId, need = 'canView') {
-  const a = await getItemAccess(pool, itemId, userId);
+async function requireItem(pool, itemId, userId, need = 'canView', opts) {
+  const a = await getItemAccess(pool, itemId, userId, opts);
   if (!a.found || !a.canView) throw new HttpError(404, 'Item not found');
   if (!a[need]) throw new HttpError(403, 'You do not have permission to change this item');
   return a;
@@ -101,4 +111,4 @@ async function canViewItem(pool, itemId, userId) {
   return r.rows.length > 0;
 }
 
-module.exports = { canViewListSql, getListAccess, getItemAccess, requireList, requireItem, listAudience, canViewItem };
+module.exports = { canViewListSql, canEditListSql, getListAccess, getItemAccess, requireList, requireItem, listAudience, canViewItem };

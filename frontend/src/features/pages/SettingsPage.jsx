@@ -19,7 +19,7 @@ export function SettingsPage() {
   const [wsName, setWsName] = useState(workspace.name)
   const navigate = useNavigate()
   const saveMe = (patch) => attempt(async () => { const u = await api.patch('/me', patch); session.save({ user: u }); useStore.setState({ user: u }); putEntity({ type: 'members', upsert: { user_id: u.id, name: u.name, avatar_color: u.avatar_color } }); toast('Saved') })
-  const remove = () => openDialog('confirm', { title: `Delete “${workspace.name}”?`, body: 'Every project, list and item in it is deleted for everyone. This cannot be undone.', action: 'Delete workspace', run: async () => { await api.del(`/workspaces/${wsId}`); const rest = workspaces.filter((w) => w.id !== wsId); useStore.setState({ workspaces: rest }); navigate(rest[0] ? `/w/${rest[0].id}` : '/') } })
+  const remove = () => openDialog('confirm', { title: `Delete “${workspace.name}”?`, body: 'Every project, list and item in it is deleted for everyone. Other people’s private lists move to a workspace of their own. This cannot be undone.', action: 'Delete workspace', run: async () => { await api.del(`/workspaces/${wsId}`); const rest = workspaces.filter((w) => w.id !== wsId); useStore.setState({ workspaces: rest }); navigate(rest[0] ? `/w/${rest[0].id}` : '/') } })
   return (
     <Page title="Settings">
       <Section title="You">

@@ -103,7 +103,9 @@ module.exports = (authenticate, pool, bus) => {
   }));
 
   router.delete('/time/:id', handle(async (req, res) => {
-    const r = await pool.query('DELETE FROM time_entries WHERE id = $1 AND user_id = $2 RETURNING item_id', [idParam(req.params.id), req.user.id]);
+    const r = await pool.query(
+      `DELETE FROM time_entries t USING list_items li
+       WHERE t.id = $1 AND t.user_id = $2 AND li.id = t.item_id AND li.deleted_at IS NULL RETURNING t.item_id`, [idParam(req.params.id), req.user.id]);
     if (!r.rows.length) throw new HttpError(404, 'Time entry not found');
     await items.broadcastItem(ctxOf(req), r.rows[0].item_id);
     res.json({ success: true });
@@ -119,7 +121,7 @@ module.exports = (authenticate, pool, bus) => {
       await db.query('DELETE FROM day_plans WHERE user_id = $1 AND plan_date = $2', [req.user.id, date]);
       await db.query(
         `INSERT INTO day_plans (user_id, item_id, plan_date)
-         SELECT $1, li.id, $2 FROM list_items li JOIN lists l ON l.id = li.list_id WHERE li.id = ANY($3) AND ${canViewListSql('$1')}`,
+         SELECT $1, li.id, $2 FROM list_items li JOIN lists l ON l.id = li.list_id WHERE li.id = ANY($3) AND li.deleted_at IS NULL AND ${canViewListSql('$1')}`,
         [req.user.id, date, ids]);
     });
     res.json({ date, item_ids: ids });

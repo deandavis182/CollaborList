@@ -171,6 +171,7 @@ module.exports = (authenticateToken, sanitize, emit) => {
       if (!owner) return res.status(404).json({ error: 'Comment not found' });
 
       const access = await getItemAccess(pool, owner.item_id, req.user.id);
+      if (!access.found) return res.status(404).json({ error: 'Item not found' });
 
       const isAuthor   = req.user.id === owner.user_id;
       const isListOwner = access.isOwner;
@@ -181,14 +182,12 @@ module.exports = (authenticateToken, sanitize, emit) => {
 
       await commentService.remove(pool, req.params.id);
 
-      if (access.listId) {
-        emit.list(access.listId, events.COMMENT_DELETED, {
-          listId:    access.listId,
-          itemId:    owner.item_id,
-          commentId: Number(req.params.id),
-        });
-        await broadcastItem({ pool, bus }, owner.item_id).catch((e) => console.error('comment count broadcast failed (non-fatal):', e));
-      }
+      emit.list(access.listId, events.COMMENT_DELETED, {
+        listId:    access.listId,
+        itemId:    owner.item_id,
+        commentId: Number(req.params.id),
+      });
+      await broadcastItem({ pool, bus }, owner.item_id).catch((e) => console.error('comment count broadcast failed (non-fatal):', e));
 
       res.json({ success: true });
     } catch (e) {

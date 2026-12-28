@@ -15,6 +15,7 @@ const activityService = require('../services/activityService');
 const automationService = require('../services/automationService');
 const templateService = require('../services/templateService');
 const inbox = require('../services/inbox');
+const { canViewScopedSql, announceScoped } = require('../services/listScope');
 const { insights } = require('../services/insightsService');
 
 const sha = (t) => crypto.createHash('sha256').update(t).digest('hex');
@@ -60,8 +61,8 @@ module.exports = (authenticate, pool, bus) => {
          WHERE ${visible} AND ${canViewListSql('$2')} AND li.deleted_at IS NULL
            AND (NOT li.completed OR li.completed_at IS NULL OR li.completed_at > NOW() - interval '${DONE_WINDOW_DAYS} days')
          ORDER BY li.position, li.id`, [wsId, me]),
-      pool.query(`${GOAL_SELECT} WHERE g.workspace_id = $1 ORDER BY g.due_date NULLS LAST, g.id`, [wsId]),
-      pool.query('SELECT * FROM automations WHERE workspace_id = $1 ORDER BY id', [wsId]),
+      pool.query(`${GOAL_SELECT} WHERE g.workspace_id = $1 AND ${canViewScopedSql('$2', 'g')} ORDER BY g.due_date NULLS LAST, g.id`, [wsId, me]),
+      pool.query(`SELECT a.* FROM automations a WHERE a.workspace_id = $1 AND ${canViewScopedSql('$2', 'a')} ORDER BY a.id`, [wsId, me]),
       pool.query('SELECT * FROM saved_views WHERE workspace_id = $1 AND (shared OR user_id = $2) ORDER BY id', [wsId, me]),
       inbox.listFor(pool, me),
       pool.query("SELECT item_id, to_char(plan_date,'YYYY-MM-DD') AS date FROM day_plans WHERE user_id = $1 AND plan_date >= CURRENT_DATE - 1", [me]),
@@ -168,7 +169,7 @@ module.exports = (authenticate, pool, bus) => {
       `INSERT INTO goals (workspace_id, ${keys.join(', ')}) VALUES ($1, ${keys.map((_, i) => `$${i + 2}`).join(', ')}) RETURNING id`,
       [req.workspaceId, ...keys.map((k) => v[k])]);
     const goal = await goalById(r.rows[0].id);
-    entity(req.workspaceId, { type: 'goals', upsert: goal });
+    await announceScoped(pool, bus, 'goals', goal);
     res.status(201).json(goal);
   }));
 
@@ -177,6 +178,7 @@ module.exports = (authenticate, pool, bus) => {
     const row = (await pool.query(`SELECT * FROM ${table} WHERE id = $1`, [idParam(req.params.id)])).rows[0];
     const r = row && await getWorkspaceRole(pool, row.workspace_id, req.user.id);
     if (!r) throw new HttpError(404, 'Not found');
+    if (row.list_id != null) await requireList(pool, row.list_id, req.user.id); // 404 for those who cannot open it
     if (ROLE_ORDER[r] < ROLE_ORDER[min]) throw new HttpError(403, 'You do not have permission to change this');
     return { row, role: r };
   }
@@ -187,7 +189,7 @@ module.exports = (authenticate, pool, bus) => {
     const keys = Object.keys(v);
     if (keys.length) await pool.query(`UPDATE goals SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`, [row.id, ...keys.map((k) => v[k])]);
     const goal = await goalById(row.id);
-    entity(row.workspace_id, { type: 'goals', upsert: goal });
+    await announceScoped(pool, bus, 'goals', goal, row);
     res.json(goal);
   }));
 
@@ -213,7 +215,7 @@ module.exports = (authenticate, pool, bus) => {
     const r = await pool.query(
       `INSERT INTO automations (workspace_id, project_id, list_id, created_by, name, trigger, actions) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
       [req.workspaceId, projectId, listId, req.user.id, a.name, a.trigger, JSON.stringify(a.actions)]);
-    entity(req.workspaceId, { type: 'automations', upsert: r.rows[0] });
+    await announceScoped(pool, bus, 'automations', r.rows[0]);
     res.status(201).json(r.rows[0]);
   }));
 
@@ -231,7 +233,7 @@ module.exports = (authenticate, pool, bus) => {
     const u = await pool.query(
       `UPDATE automations SET name=$2, trigger=$3, actions=$4, project_id=$5, list_id=$6, enabled=$7, last_error=NULL WHERE id=$1 RETURNING *`,
       [row.id, a.name, a.trigger, JSON.stringify(a.actions), projectId, listId, next.enabled !== false]);
-    entity(row.workspace_id, { type: 'automations', upsert: u.rows[0] });
+    await announceScoped(pool, bus, 'automations', u.rows[0], row);
     res.json(u.rows[0]);
   }));
 

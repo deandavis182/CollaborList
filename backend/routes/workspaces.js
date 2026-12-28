@@ -41,8 +41,6 @@ module.exports = (authenticateToken, sanitize, bus = nullBus) => {
 
   router.delete('/:workspaceId', role('owner'), handle(async (req, res) => {
     const members = await svc.listMembers(pool, req.params.workspaceId);
-    // Lists only SET NULL when their project goes, so remove them explicitly.
-    await pool.query('DELETE FROM lists WHERE project_id IN (SELECT id FROM projects WHERE workspace_id = $1)', [req.params.workspaceId]);
     await svc.remove(pool, req.params.workspaceId);
     await bus.syncUsers(members.map((m) => m.user_id), { refetch: true });
     res.json({ success: true });

@@ -1,5 +1,7 @@
 // backend/services/projectService.js
 'use strict';
+const { inTransaction } = require('./itemService');
+const { removeGoalsOfLists } = require('./listScope');
 
 async function listForWorkspace(pool, workspaceId) {
   const r = await pool.query(
@@ -39,8 +41,17 @@ async function update(pool, projectId, fields) {
 }
 
 // Lists go with their project. (The FK alone would leave them orphaned and unreachable.)
+// So do progress goals measured by the project, which would otherwise start counting the whole workspace.
+// Returns the ids of the goals removed.
 async function remove(pool, projectId) {
-  await pool.query('WITH gone AS (DELETE FROM lists WHERE project_id=$1) DELETE FROM projects WHERE id=$1', [projectId]);
+  return inTransaction(pool, async (db) => {
+    const lists = (await db.query('SELECT id FROM lists WHERE project_id=$1', [projectId])).rows.map((r) => r.id);
+    const goals = await removeGoalsOfLists(db, lists);
+    const own = await db.query("DELETE FROM goals WHERE project_id=$1 AND metric='tasks' RETURNING id", [projectId]);
+    await db.query('DELETE FROM lists WHERE project_id=$1', [projectId]);
+    await db.query('DELETE FROM projects WHERE id=$1', [projectId]);
+    return [...goals, ...own.rows.map((r) => r.id)];
+  });
 }
 
 module.exports = { listForWorkspace, create, getWorkspaceIdForProject, update, remove };

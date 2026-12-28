@@ -55,7 +55,8 @@ module.exports = (authenticateToken, sanitize, bus = nullBus) => {
       if (hidden.rows.length) {
         return res.status(409).json({ error: 'This project holds a private list that belongs to someone else. Archive the project instead.' });
       }
-      await proj.remove(pool, req.params.id);
+      const goals = await proj.remove(pool, req.params.id);
+      for (const goal of goals) bus.workspace(req.workspaceId, 'entity', { type: 'goals', remove: goal });
       bus.workspace(req.workspaceId, 'entity', { type: 'projects', remove: Number(req.params.id) });
       res.json({ success: true });
     } catch (e) {

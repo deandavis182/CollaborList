@@ -2,6 +2,7 @@
 const jwt = require('jsonwebtoken');
 const presence = require('./presence');
 const events = require('./events');
+const { canViewListSql } = require('../services/access');
 
 function attachSockets(io, { pool, bus, jwtSecret }) {
   io.use((socket, next) => {
@@ -15,18 +16,37 @@ function attachSockets(io, { pool, bus, jwtSecret }) {
     }
   });
 
-  // Each workspace hears only about its own members.
-  async function broadcastPresence(userId) {
+  // One at a time, so an older picture can never arrive after a newer one.
+  let queue = Promise.resolve();
+  const broadcastPresence = (userId) => { queue = queue.then(() => sendPresence(userId)); };
+
+  // Which online people can open each list that someone has open right now.
+  async function audiences(online) {
+    const lists = [...new Set(online.map((p) => p.currentListId).filter((id) => id != null))];
+    if (!lists.length) return new Map();
+    const r = await pool.query(
+      `SELECT l.id, array_agg(u.id) AS ids FROM lists l JOIN users u ON u.id = ANY($2)
+       WHERE l.id = ANY($1) AND ${canViewListSql('u.id')} GROUP BY l.id`, [lists, online.map((p) => p.userId)]);
+    return new Map(r.rows.map((row) => [row.id, new Set(row.ids)]));
+  }
+
+  // Each workspace hears only about its own members, and which list someone has open
+  // is only sent to people who can open that list too.
+  async function sendPresence(userId) {
     try {
       const r = await pool.query(
         `SELECT m.workspace_id, array_agg(m.user_id) AS ids FROM workspace_members m
          WHERE m.workspace_id IN (SELECT workspace_id FROM workspace_members WHERE user_id = $1) GROUP BY 1`, [userId]);
       const online = presence.snapshot();
+      const canOpen = await audiences(online);
       for (const ws of r.rows) {
-        bus.workspace(ws.workspace_id, events.PRESENCE_UPDATE, {
-          workspace_id: ws.workspace_id,
-          online: online.filter((p) => ws.ids.includes(p.userId)).map((p) => ({ user_id: p.userId, list_id: p.currentListId })),
-        });
+        const here = online.filter((p) => ws.ids.includes(p.userId));
+        for (const viewer of here) {
+          bus.user(viewer.userId, events.PRESENCE_UPDATE, {
+            workspace_id: ws.workspace_id,
+            online: here.map((p) => ({ user_id: p.userId, list_id: canOpen.get(p.currentListId)?.has(viewer.userId) ? p.currentListId : null })),
+          });
+        }
       }
     } catch (err) {
       console.error('Error broadcasting presence:', err);
@@ -40,7 +60,7 @@ function attachSockets(io, { pool, bus, jwtSecret }) {
     // Register handlers before any await so nothing sent early is missed.
     socket.on('presence-list', (value) => {
       const listId = id(value);
-      // Never reveal which private list someone is looking at.
+      // Only lists they can open themselves. Who else gets to know is decided in sendPresence.
       const visible = listId != null && socket.rooms.has(`list-${listId}`) ? listId : null;
       presence.setCurrentList(socket.userId, visible);
       broadcastPresence(socket.userId);

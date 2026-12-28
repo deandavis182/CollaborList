@@ -41,8 +41,28 @@ async function rename(pool, workspaceId, name) {
   return r.rows[0];
 }
 
+// Everything in the workspace goes, except other people's private lists: the owner cannot see
+// those and may not know they exist, so each moves to a workspace of its author's.
 async function remove(pool, workspaceId) {
-  await pool.query('DELETE FROM workspaces WHERE id=$1', [workspaceId]);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    // Holds off new lists until this is done, so none can slip in and be destroyed.
+    await client.query('SELECT id FROM projects WHERE workspace_id = $1 FOR UPDATE', [workspaceId]);
+    const authors = await client.query(
+      `SELECT DISTINCT l.user_id FROM lists l JOIN projects p ON p.id = l.project_id JOIN workspaces w ON w.id = p.workspace_id
+       WHERE w.id = $1 AND l.visibility = 'private' AND l.user_id <> w.owner_id`, [workspaceId]);
+    for (const { user_id: id } of authors.rows) await movePrivateListsHome(client, workspaceId, id);
+    // Lists only SET NULL when their project goes, so remove them explicitly.
+    await client.query('DELETE FROM lists WHERE project_id IN (SELECT id FROM projects WHERE workspace_id = $1)', [workspaceId]);
+    await client.query('DELETE FROM workspaces WHERE id = $1', [workspaceId]);
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
 }
 
 async function listMembers(pool, workspaceId) {
@@ -85,6 +105,26 @@ async function homeProject(db, userId) {
   return (await db.query("INSERT INTO projects (workspace_id, name) VALUES ($1,'General') RETURNING id", [ws.id])).rows[0].id;
 }
 
+// Move someone's private lists out of a workspace and into one of their own.
+async function movePrivateListsHome(db, workspaceId, userId) {
+  const kept = (await db.query(
+    `SELECT l.id FROM lists l JOIN projects p ON p.id = l.project_id
+     WHERE p.workspace_id = $1 AND l.user_id = $2 AND l.visibility = 'private'`, [workspaceId, userId])).rows.map((r) => r.id);
+  if (!kept.length) return;
+  const home = await homeProject(db, userId);
+  await db.query('UPDATE lists SET project_id = $2 WHERE id = ANY($1)', [kept, home]);
+  // Tags and rules belong to the workspace being left; links to items staying behind are cut.
+  await db.query('DELETE FROM item_tags it USING list_items li WHERE li.id = it.item_id AND li.list_id = ANY($1)', [kept]);
+  await db.query(
+    `DELETE FROM item_dependencies d USING list_items a, list_items b
+     WHERE a.id = d.item_id AND b.id = d.depends_on_id AND (a.list_id = ANY($1)) <> (b.list_id = ANY($1))`, [kept]);
+  await db.query('DELETE FROM automations WHERE list_id = ANY($1)', [kept]);
+  // Goals go along. Cut loose, a progress goal would start counting the whole workspace.
+  await db.query(
+    `UPDATE goals SET workspace_id = (SELECT workspace_id FROM projects WHERE id = $2), project_id = NULL, owner_id = $3
+     WHERE list_id = ANY($1)`, [kept, home, userId]);
+}
+
 // Offboarding: the person loses access to what the workspace shared, but their work stays.
 // Lists they owned pass to the workspace owner and their open items become unassigned.
 // Their private lists are the exception: nobody else could see those, so they go with them,
@@ -95,18 +135,7 @@ async function removeMember(pool, workspaceId, userId) {
   try {
     await client.query('BEGIN');
     const mine = `SELECT l.id FROM lists l JOIN projects p ON p.id = l.project_id WHERE p.workspace_id = $1`;
-    const kept = (await client.query(`${mine} AND l.user_id = $2 AND l.visibility = 'private'`, [workspaceId, userId]))
-      .rows.map((r) => r.id);
-    if (kept.length) {
-      await client.query('UPDATE lists SET project_id = $2 WHERE id = ANY($1)', [kept, await homeProject(client, userId)]);
-      // Tags, rules and goals belong to the workspace being left; links to items staying behind are cut.
-      await client.query('DELETE FROM item_tags it USING list_items li WHERE li.id = it.item_id AND li.list_id = ANY($1)', [kept]);
-      await client.query(
-        `DELETE FROM item_dependencies d USING list_items a, list_items b
-         WHERE a.id = d.item_id AND b.id = d.depends_on_id AND (a.list_id = ANY($1)) <> (b.list_id = ANY($1))`, [kept]);
-      await client.query('DELETE FROM automations WHERE list_id = ANY($1)', [kept]);
-      await client.query('UPDATE goals SET list_id = NULL WHERE list_id = ANY($1)', [kept]);
-    }
+    await movePrivateListsHome(client, workspaceId, userId);
     await client.query(
       `UPDATE lists SET user_id = (SELECT owner_id FROM workspaces WHERE id = $1) WHERE user_id = $2 AND id IN (${mine})`,
       [workspaceId, userId]);

@@ -5,6 +5,8 @@ const { cleanText } = require('../lib/text');
 const { requireList, canViewListSql } = require('../services/access');
 const { getWorkspaceIdForProject } = require('../services/projectService');
 const { getWorkspaceRole, ROLE_ORDER } = require('../middleware/permissions');
+const { inTransaction } = require('../services/itemService');
+const { removeGoalsOfLists } = require('../services/listScope');
 const { nullBus } = require('../realtime/bus');
 
 const KINDS = ['tasks', 'checklist'];
@@ -118,8 +120,13 @@ function createRouter(authenticate, pool, bus = nullBus) {
 
   router.delete('/:id', handle(async (req, res) => {
     const id = idParam(req.params.id);
-    await requireList(pool, id, req.user.id, 'isOwner');
-    await pool.query('DELETE FROM lists WHERE id = $1', [id]);
+    const access = await requireList(pool, id, req.user.id, 'isOwner');
+    const goals = await inTransaction(pool, async (db) => {
+      const removed = await removeGoalsOfLists(db, [id]);
+      await db.query('DELETE FROM lists WHERE id = $1', [id]);
+      return removed;
+    });
+    for (const goal of goals) bus.workspace(access.workspaceId, 'entity', { type: 'goals', remove: goal });
     bus.list(id, 'entity', { type: 'lists', remove: id });
     res.json({ success: true });
   }));

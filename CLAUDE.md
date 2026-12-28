@@ -53,6 +53,8 @@ frontend/src/
 ## Rules that are easy to break
 
 - **Access**: never write your own permission SQL. Use `requireList` / `getListAccess` for one list and `canViewListSql` in queries. Anything that returns rows across lists needs it, including counts.
+- **Goals and automations attached to a list** are only for people who can open it. Read them with `canViewScopedSql` and announce them with `announceScoped` (`services/listScope.js`), and call `removeGoalsOfLists` before deleting lists.
+- **Trash**: `getItemAccess` and `requireItem` treat a trashed item as not found. Only restoring asks for it, with `{ trashed: true }`.
 - **Item changes** go through `itemService`, inside a transaction. Updating `list_items` directly skips activity, automations, dependencies, recurrence and live updates.
 - `status` and `completed` always agree (`Done` means completed). The server enforces it and `derive` in `store.js` mirrors it.
 - **Broadcast** with `bus`, never `io` directly.

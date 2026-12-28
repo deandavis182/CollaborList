@@ -27,7 +27,8 @@ const ITEM_SELECT = `
     li.completed_at, li.completed_by,
     COALESCE((SELECT json_agg(it.tag_id ORDER BY it.tag_id) FROM item_tags it WHERE it.item_id = li.id), '[]'::json) AS tags,
     COALESCE((SELECT json_object_agg(f.key, f.value) FROM item_fields f WHERE f.item_id = li.id), '{}'::json) AS fields,
-    COALESCE((SELECT json_agg(d.depends_on_id) FROM item_dependencies d WHERE d.item_id = li.id), '[]'::json) AS blocked_by,
+    COALESCE((SELECT json_agg(d.depends_on_id) FROM item_dependencies d JOIN list_items b ON b.id = d.depends_on_id
+      WHERE d.item_id = li.id AND b.deleted_at IS NULL), '[]'::json) AS blocked_by,
     (SELECT COUNT(*)::int FROM comments c WHERE c.item_id = li.id) AS comment_count,
     (SELECT COUNT(*)::int FROM attachments a WHERE a.item_id = li.id) AS attachment_count,
     COALESCE((SELECT SUM(t.minutes)::int FROM time_entries t WHERE t.item_id = li.id), 0) AS tracked_minutes
@@ -381,7 +382,7 @@ async function deleteItem(ctx, id) {
 }
 
 async function restoreItem(ctx, id) {
-  const access = await requireItem(ctx.pool, id, ctx.user.id, 'canEdit');
+  const access = await requireItem(ctx.pool, id, ctx.user.id, 'canEdit', { trashed: true });
   const row = (await ctx.pool.query('SELECT deleted_at FROM list_items WHERE id = $1', [id])).rows[0];
   if (!row.deleted_at) return fetchItems(ctx.pool, [Number(id)]);
   // Bring back only what went to Trash in the same action, compared in SQL to keep full precision.
@@ -393,6 +394,10 @@ async function restoreItem(ctx, id) {
     [await subtreeIds(ctx.pool, id), id]);
   const items = await fetchItems(ctx.pool, restored.rows.map((x) => x.id));
   ctx.bus.list(access.listId, 'items', { upsert: items, remove: [] });
+  // Items waiting on something restored are blocked again.
+  const waiting = await ctx.pool.query(
+    'SELECT DISTINCT item_id FROM item_dependencies WHERE depends_on_id = ANY($1) AND NOT (item_id = ANY($1))', [items.map((x) => x.id)]);
+  for (const w of waiting.rows) await broadcastItem(ctx, w.item_id);
   const root = items.find((x) => x.id === Number(id));
   await log(ctx, access, root, 'restored');
   return items;
