@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
-import { claimDevice, createItem, deleteItems, flushOutbox, updateItem, upsertItems, useStore } from '../store'
+import { claimDevice, createItem, deleteItems, endSession, flushOutbox, updateItem, upsertItems, useStore } from '../store'
 
 const row = (o) => ({ id: 1, list_id: 9, text: 'Milk', status: 'To do', completed: false, position: 1024, parent_id: null, tags: [], blocked_by: [], fields: {}, ...o })
 const ok = (body) => Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
@@ -82,4 +82,13 @@ test('another person signing in on this device does not send the last person’s
   claimDevice(1); fetch.mockImplementation(offline); await updateItem(1, { text: 'A' })
   claimDevice(1); expect(s().outbox).toHaveLength(1)
   claimDevice(2); expect(s().outbox).toEqual([]); expect(JSON.parse(localStorage.getItem('outbox'))).toEqual([])
+})
+
+test('when a session ends, nothing of the last person stays on screen', () => {
+  const waiting = [{ kind: 'update', id: 1, patch: { text: 'Oat milk' } }]
+  useStore.setState({ user: { id: 7 }, workspaces: [{ id: 1 }], ready: true, notifications: [{ id: 3 }], outbox: waiting, panelId: 1 })
+  endSession()
+  expect(s()).toMatchObject({ user: null, workspaces: [], wsId: null, items: {}, lists: {}, notifications: [], ready: false, panelId: null })
+  // The same person may sign straight back in; claimDevice clears it for anyone else.
+  expect(s().outbox).toEqual(waiting)
 })

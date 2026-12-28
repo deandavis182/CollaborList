@@ -16,6 +16,25 @@ export function onSync(event, fn) {
 }
 const publish = (event, data) => listeners.get(event)?.forEach((fn) => fn(data))
 
+// Listeners on the page itself are added once, however many connections come and go.
+let watching = false
+function watchPage() {
+  if (watching) return
+  watching = true
+  window.addEventListener('online', () => { if (socket) { socket.connect(); flushOutbox() } })
+  // Covers a busy or restarting server, where no event says it is ready again.
+  setInterval(() => { if (socket && useStore.getState().outbox.length) flushOutbox() }, 20000)
+}
+
+// A connection belongs to the person who opened it. When their session ends it must go,
+// or the next person to sign in would keep receiving the last person's updates.
+export function stopSync() {
+  if (!socket) return
+  socket.disconnect()
+  socket = null
+  useStore.setState({ connected: false, online: [] })
+}
+
 export function startSync() {
   if (socket) return
   socket = io({ auth: (cb) => cb({ token: session.token }) })
@@ -54,7 +73,5 @@ export function startSync() {
   })
   for (const event of ['comment-created', 'comment-deleted', 'typing']) socket.on(event, (d) => publish(event, d))
 
-  window.addEventListener('online', () => { socket.connect(); flushOutbox() })
-  // Covers a busy or restarting server, where no event says it is ready again.
-  setInterval(() => { if (useStore.getState().outbox.length) flushOutbox() }, 20000)
+  watchPage()
 }

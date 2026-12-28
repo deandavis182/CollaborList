@@ -1,7 +1,8 @@
 import { Component, Suspense, lazy, useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { session, setExpiredHandler } from './lib/api'
-import { loadBootstrap, useStore } from './lib/store'
+import { endSession, loadBootstrap, useStore } from './lib/store'
+import { stopSync } from './lib/sync'
 import { useMedia } from './lib/hooks'
 import { Button, TooltipProvider } from './ui'
 import { Join, Login } from './features/auth/Auth'
@@ -34,7 +35,7 @@ function Protected({ children }) {
 }
 function Expiry() {
   const navigate = useNavigate()
-  useEffect(() => setExpiredHandler(() => { session.clear(); navigate(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`, { replace: true }) }), [navigate])
+  useEffect(() => setExpiredHandler(() => { session.clear(); stopSync(); endSession(); navigate(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`, { replace: true }) }), [navigate])
   return null
 }
 // "/" opens the workspace used last.

@@ -111,6 +111,13 @@ export function claimDevice(userId) {
   localStorage.setItem('lastUser', String(userId))
 }
 
+// The session is over (expired or refused) but the page stays open: drop what was loaded for that person,
+// so whoever signs in next starts from their own data. Waiting changes stay; claimDevice decides their fate.
+export function endSession() {
+  loadSeq++
+  set({ ...EMPTY, user: null, workspaces: [], loadError: null, panelId: null, selection: new Set(), dialog: null })
+}
+
 export async function signOut() {
   session.clear()
   localStorage.removeItem('outbox')
