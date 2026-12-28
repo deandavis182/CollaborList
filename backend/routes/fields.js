@@ -7,6 +7,7 @@ const events = require('../realtime/events');
 const { getItemAccess } = require('../services/itemAccess');
 const fieldService = require('../services/fieldService');
 const itemFieldService = require('../services/itemFieldService');
+const { broadcastItem } = require('../services/itemService');
 
 /**
  * Factory matching the router style in routes/comments.js / routes/projects.js.
@@ -186,6 +187,7 @@ module.exports = (authenticateToken, sanitize, emit) => {
 
       try {
         emit.list(access.listId, events.FIELD_UPDATED, { listId: access.listId, itemId: Number(itemId) });
+        await broadcastItem({ pool, bus: emit }, itemId);
       } catch (emitErr) {
         console.error('emit.list FIELD_UPDATED failed (non-fatal):', emitErr);
       }

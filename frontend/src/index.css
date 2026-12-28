@@ -1,8 +1,58 @@
-@import '@fontsource/bricolage-grotesque/700.css';
-@import '@fontsource/bricolage-grotesque/800.css';
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-@keyframes sheet-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
+/* Colours are "r g b" triplets so Tailwind opacity modifiers work. */
+:root {
+  color-scheme: light;
+  --canvas: 243 246 243; --surface: 255 255 255; --sunken: 234 239 235; --raised: 255 255 255;
+  --ink: 20 33 29; --muted: 84 99 92; --faint: 120 134 127; --line: 220 227 221;
+  --brand: 14 107 84; --brand-soft: 219 239 231; --brand-ink: 9 82 64; --brand-on: 255 255 255;
+  --sun: 242 166 0; --sun-soft: 253 241 212; --sun-ink: 128 82 0;
+  --danger: 200 54 47; --danger-soft: 252 230 227; --danger-ink: 158 36 30;
+  --info: 37 111 205; --info-soft: 224 236 252; --info-ink: 23 82 160;
+  --violet: 106 76 226; --violet-soft: 235 230 253; --violet-ink: 82 54 190;
+  --side: 16 36 30; --side-hover: 28 53 45; --side-ink: 232 241 236; --side-muted: 148 173 163; --side-line: 36 62 53;
+  --shadow: 12 32 25;
+
+  /* Chart roles (validated categorical order; see lib/constants.js) */
+  --c1: #257de0; --c2: #f47230; --c3: #00b894; --c-grid: #e3e8e4; --c-axis: #78867f;
+  --seq0: #eaefeb; --seq1: #b6d5f8; --seq2: #84b9f3; --seq3: #519ced; --seq4: #2370cd; --seq5: #0f4a96;
+}
+[data-theme='dark'] {
+  color-scheme: dark;
+  --canvas: 13 20 18; --surface: 21 30 27; --sunken: 30 41 37; --raised: 27 38 34;
+  --ink: 231 239 235; --muted: 160 176 168; --faint: 124 141 133; --line: 41 54 49;
+  --brand: 72 190 152; --brand-soft: 22 56 46; --brand-ink: 132 220 190; --brand-on: 6 28 21;
+  --sun: 245 180 45; --sun-soft: 60 45 14; --sun-ink: 250 206 110;
+  --danger: 240 104 95; --danger-soft: 66 28 26; --danger-ink: 250 158 150;
+  --info: 92 158 240; --info-soft: 22 44 72; --info-ink: 150 194 248;
+  --violet: 152 135 239; --violet-soft: 43 36 78; --violet-ink: 190 178 250;
+  --side: 9 15 13; --side-hover: 24 35 31; --side-ink: 225 236 231; --side-muted: 134 154 146; --side-line: 32 44 40;
+  --shadow: 0 0 0;
+  --c1: #338ced; --c2: #e76624; --c3: #00a888; --c-grid: #26332e; --c-axis: #7c8d85;
+  --seq0: #1e2925; --seq1: #0f3b78; --seq2: #1757ac; --seq3: #2370cd; --seq4: #519ced; --seq5: #9dc8f7;
+}
+
+@layer base {
+  html, body, #root { height: 100%; }
+  body { @apply bg-canvas text-ink font-sans text-base antialiased; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+  h1, h2, h3 { text-wrap: balance; }
+  button { @apply text-left; }
+  button, a, input, textarea, select, [tabindex] { @apply outline-none; }
+  :is(button, a, [tabindex], select):focus-visible { @apply ring-2 ring-brand ring-offset-1 ring-offset-surface; }
+  ::selection { @apply bg-brand/25; }
+  .num { font-variant-numeric: tabular-nums; }
+}
+@layer components {
+  .field { @apply w-full rounded-lg border border-line bg-surface px-3 py-2 text-base text-ink placeholder:text-faint transition-colors hover:border-faint/60 focus:border-brand focus:ring-2 focus:ring-brand/20; }
+  .card { @apply rounded-xl border border-line bg-surface shadow-card; }
+  .label { @apply text-xs font-semibold text-muted; }
+  .scroll-slim { scrollbar-width: thin; scrollbar-color: rgb(var(--faint) / .4) transparent; }
+  /* Long lists: skip layout work for rows that are off screen. */
+  .lazy-row { content-visibility: auto; contain-intrinsic-size: auto 41px; }
+}
+/* iOS zooms into inputs under 16px */
+@media (max-width: 767px) { input, textarea, select { font-size: 16px !important; } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+@media print { .no-print { display: none !important; } }

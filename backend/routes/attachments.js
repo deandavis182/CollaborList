@@ -7,12 +7,17 @@ const pool = require('../db/pool');
 const { getItemAccess } = require('../services/itemAccess');
 const attachmentService = require('../services/attachmentService');
 const { UPLOAD_DIR } = require('../lib/uploads');
+const { broadcastItem } = require('../services/itemService');
+const { nullBus } = require('../realtime/bus');
 
 // Must match the fallback in server.js so the ?token= download path verifies
 // against the same secret the app signs/verifies with everywhere else.
 const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production';
 
-module.exports = (authenticateToken, upload) => {
+module.exports = (authenticateToken, upload, bus = nullBus) => {
+  const refresh = (itemId) => broadcastItem({ pool, bus }, itemId)
+    .catch((e) => console.error('attachment count broadcast failed (non-fatal):', e));
+
   const router = express.Router();
 
   // POST /items/:id/attachments — multipart single 'file'. Auth via header.
@@ -31,6 +36,7 @@ module.exports = (authenticateToken, upload) => {
         sizeBytes: req.file.size,
         storageKey: req.file.filename,
       });
+      await refresh(req.params.id);
       res.status(201).json(row);
     } catch (e) {
       cleanup(req.file);
@@ -60,7 +66,8 @@ module.exports = (authenticateToken, upload) => {
       const att = await attachmentService.getById(pool, req.params.id);
       if (!att) return res.status(404).json({ error: 'Not found' });
       const access = await getItemAccess(pool, att.item_id, user.id);
-      if (!access.found || !access.canView) return res.status(403).json({ error: 'Not authorized' });
+      if (!access.found) return res.status(404).json({ error: 'Not found' });
+      if (!access.canView) return res.status(403).json({ error: 'Not authorized' });
 
       const filePath = path.join(UPLOAD_DIR, att.storage_key);
       res.setHeader('Content-Type', att.mime_type);
@@ -88,6 +95,7 @@ module.exports = (authenticateToken, upload) => {
         try { fs.unlinkSync(path.join(UPLOAD_DIR, removed.storage_key)); }
         catch (e) { console.error('attachment file unlink failed (non-fatal):', e.message); }
       }
+      await refresh(att.item_id);
       res.status(200).json({ ok: true });
     } catch (e) {
       console.error('DELETE attachment error:', e);

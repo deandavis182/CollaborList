@@ -126,11 +126,12 @@ docker exec listapp-db pg_dump -U listuser listapp > backup.sql
 - **Domain not resolving?** Check DNS A record points to server IP
 - **Can't connect?** Check `docker-compose -f docker-compose.traefik.yml logs traefik`
 
-## V2 Migration Safety
+## Migration safety
 
-The V2 schema migrations (003–015) are additive and backfilling — they never
+The schema migrations (003–018) are additive and backfilling — they never
 drop or rewrite data, and each runs in a transaction that rolls back on failure.
-(003–013 = hub/collaboration/fields; 014 = attachments table; 015 = recurrence columns.)
+(003–013 = hub/collaboration/fields; 014 = attachments table; 015 = recurrence columns;
+016–018 = version 3: goals, automations, inbox, invites, list types and privacy.)
 As a belt-and-suspenders rollback, snapshot the database immediately before
 deploying a release that introduces new migrations:
 

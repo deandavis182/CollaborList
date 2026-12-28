@@ -1,37 +1,9 @@
 // backend/services/fieldService.js
 'use strict';
 
-const VALID_TYPES = ['number', 'text', 'date', 'status', 'person'];
+const VALID_TYPES = ['number', 'text', 'date', 'status', 'person', 'checkbox', 'url'];
 
-/**
- * Retrieve list-level access for a given user.
- * Mirrors getItemAccess in services/itemAccess.js but queries the list directly.
- *
- * @param {object} pool
- * @param {number|string} listId
- * @param {number|string} userId
- * @returns {{ found, listId, isOwner, canView, canEdit }}
- */
-async function getListAccess(pool, listId, userId) {
-  const result = await pool.query(
-    `SELECT l.user_id AS owner_id, ls.permission AS permission
-     FROM lists l
-     LEFT JOIN list_shares ls ON l.id = ls.list_id AND ls.user_id = $2
-     WHERE l.id = $1`,
-    [listId, userId]
-  );
-
-  if (result.rows.length === 0) {
-    return { found: false, listId: null, isOwner: false, canView: false, canEdit: false };
-  }
-
-  const row = result.rows[0];
-  const isOwner = row.owner_id === userId || row.owner_id === Number(userId);
-  const canEdit = isOwner || row.permission === 'edit';
-  const canView = isOwner || row.permission != null;
-
-  return { found: true, listId: Number(listId), isOwner, canView, canEdit };
-}
+const { getListAccess } = require('./access');
 
 /**
  * List all field definitions for a list, ordered by position then id.

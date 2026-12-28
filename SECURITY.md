@@ -32,7 +32,7 @@ When Google OAuth is not configured:
 - Email and password registration
 - Strong password requirements enforced
 - Secure bcrypt hashing with salt rounds
-- JWT tokens with 24-hour expiration
+- JWT tokens with 30-day expiration, renewed while in use
 
 ### Password Security Requirements
 - Minimum 8 characters
@@ -45,8 +45,8 @@ When Google OAuth is not configured:
 
 ### Rate Limiting
 Protects against brute force and denial of service attacks:
-- **General API**: 100 requests per 15-minute window
-- **Authentication**: 5 attempts per 15-minute window
+- **General API**: 5,000 requests per 15 minutes, because a whole office can share one address
+- **Authentication**: 20 attempts per 15 minutes (`AUTH_RATE_LIMIT`)
 - IP-based tracking with automatic cleanup
 - Memory-efficient implementation
 
@@ -60,15 +60,14 @@ Prevents cross-site request forgery:
 ### SQL Injection Prevention
 Multiple layers of protection:
 - Parameterized queries throughout the application
-- Input sanitization removes dangerous characters
 - No dynamic query construction
 - PostgreSQL's built-in protections
 
 ### XSS Prevention
 Protects against cross-site scripting:
-- Input sanitization on all user data
-- Dangerous characters stripped: `<>\"'`;(){}[]\\`
-- Length limits (1000 characters max)
+- React escapes all text on output, and no raw HTML is ever rendered
+- Control characters are removed on input; other text is stored as typed, so "Mom's" keeps its apostrophe
+- Length limits on every field
 - Security headers prevent inline script execution
 
 ## Information Security
@@ -110,7 +109,7 @@ All user input is validated before processing:
 ## Session Management
 
 ### JWT Token Security
-- Tokens expire after 24 hours
+- Tokens expire after 30 days
 - Signed with configurable secret
 - No sensitive data in payload
 - Secure transmission via Authorization header
@@ -119,7 +118,7 @@ All user input is validated before processing:
 - Frontend stores in localStorage
 - HTTPOnly cookies not used (to support mobile apps)
 - Tokens cleared on logout
-- No token refresh mechanism (security over convenience)
+- A token more than a day old is replaced when the app loads, so active people stay signed in
 
 ## Environment Configuration
 
@@ -153,7 +152,7 @@ Monitor security configuration at `/api/security-status`:
   "csrfProtection": "enabled",
   "cors": "configured",
   "securityHeaders": "enabled",
-  "tokenExpiry": "24h",
+  "tokenExpiry": "30d",
   "passwordRequirements": {
     "minLength": 8,
     "requiresUppercase": true,
@@ -181,10 +180,12 @@ Multiple security layers ensure protection even if one fails:
 5. Security headers add browser protection
 
 ### Principle of Least Privilege
-- Users can only access their own data
-- Shared lists require explicit permission
-- Edit permissions separate from view permissions
-- Owner-only operations (delete, share management)
+Every list check goes through `backend/services/access.js`:
+- Workspace roles: owner, admin, member, guest (guests look and comment only)
+- A private list is visible only to its owner and the people it is shared with, not even to admins
+- Automations act with their author's permissions, never more
+- Search, insights, activity, exports and notifications only cover lists the viewer can open
+- Invite links expire after 14 days, only a hash is stored, and a link addressed to one email works once for that email
 
 ### Secure by Default
 - Production checks enforce security
@@ -196,8 +197,8 @@ Multiple security layers ensure protection even if one fails:
 
 ### Rate Limiting Test
 ```bash
-# Should block after 5 attempts
-for i in {1..10}; do
+# Should block after 20 attempts
+for i in {1..25}; do
   curl -X POST http://localhost:3001/api/auth/login \
     -H "Content-Type: application/json" \
     -d '{"email":"test@test.com","password":"wrong"}'

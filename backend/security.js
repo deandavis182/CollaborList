@@ -1,8 +1,6 @@
 // Security middleware configuration
-// To enable these features, add the following packages to package.json:
-// "express-rate-limit": "^7.1.5",
-// "helmet": "^7.1.0",
-// "express-validator": "^7.0.1"
+
+const { sanitizeInput } = require('./lib/text');
 
 const createSecurityMiddleware = (app, cors, JWT_SECRET) => {
   // Basic security headers (built-in, no extra packages needed)
@@ -20,8 +18,8 @@ const createSecurityMiddleware = (app, cors, JWT_SECRET) => {
     origin: process.env.FRONTEND_URL || 'http://localhost:5173',
     credentials: true,
     optionsSuccessStatus: 200,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization']
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token']
   };
   app.use(cors(corsOptions));
 
@@ -37,8 +35,8 @@ const createSecurityMiddleware = (app, cors, JWT_SECRET) => {
   // Simple rate limiting implementation (without external package)
   const requestCounts = new Map();
   const RATE_LIMIT_WINDOW = 15 * 60 * 1000; // 15 minutes
-  const MAX_REQUESTS = 500; // 500 requests per window (increased for active collaboration)
-  const MAX_AUTH_REQUESTS = 10; // 10 auth attempts per window (slightly increased for legitimate retries)
+  const MAX_REQUESTS = 5000; // per user; rapid check-offs on a long list are normal use
+  const MAX_AUTH_REQUESTS = Number(process.env.AUTH_RATE_LIMIT) || 20; // per IP; a household or office shares one
 
   app.use((req, res, next) => {
     const ip = req.ip || req.connection.remoteAddress;
@@ -124,16 +122,6 @@ const createSecurityMiddleware = (app, cors, JWT_SECRET) => {
                !hasNumber ? 'Password must contain a number' :
                'Password is valid'
     };
-  };
-
-  const sanitizeInput = (input) => {
-    if (typeof input !== 'string') return input;
-    // Strict sanitization - only allow safe characters
-    // This prevents SQL injection, XSS, and command injection
-    return input
-      .replace(/[<>\"'`;(){}[\]\\]/g, '') // Remove dangerous characters
-      .trim()
-      .substring(0, 1000); // Limit length to prevent DoS
   };
 
   // Enhanced validation middleware for auth routes

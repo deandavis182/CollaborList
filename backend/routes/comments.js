@@ -9,6 +9,10 @@ const activityService = require('../services/activityService');
 const workspaceService = require('../services/workspaceService');
 const events = require('../realtime/events');
 const notificationService = require('../services/notificationService');
+const inbox = require('../services/inbox');
+const { broadcastItem } = require('../services/itemService');
+const { listAudience } = require('../services/access');
+const { nullBus } = require('../realtime/bus');
 
 /**
  * Factory matching the router style in routes/projects.js / routes/workspaces.js.
@@ -20,6 +24,7 @@ const notificationService = require('../services/notificationService');
  *   emit.workspace(workspaceId, eventName, payload)
  */
 module.exports = (authenticateToken, sanitize, emit) => {
+  const bus = { ...nullBus, ...emit };
   const router = express.Router();
   router.use(authenticateToken);
 
@@ -43,7 +48,7 @@ module.exports = (authenticateToken, sanitize, emit) => {
     try {
       const access = await getItemAccess(pool, req.params.id, req.user.id);
       if (!access.found)    return res.status(404).json({ error: 'Item not found' });
-      if (!access.canEdit)  return res.status(403).json({ error: 'No edit permission' });
+      if (!access.canComment) return res.status(403).json({ error: 'No edit permission' });
 
       const body = sanitize(req.body.body);
       if (!body) return res.status(400).json({ error: 'Comment body required' });
@@ -63,6 +68,7 @@ module.exports = (authenticateToken, sanitize, emit) => {
       } catch (emitErr) {
         console.error('emit.list COMMENT_CREATED failed (non-fatal):', emitErr);
       }
+      await broadcastItem({ pool, bus }, req.params.id).catch((e) => console.error('comment count broadcast failed (non-fatal):', e));
 
       // Activity + mention recording (best-effort — must not break the response)
       try {
@@ -77,7 +83,7 @@ module.exports = (authenticateToken, sanitize, emit) => {
             target:  { itemId: Number(req.params.id), commentId: comment.id },
             meta:    {},
           });
-          emit.workspace(workspaceId, events.ACTIVITY_CREATED, row);
+          emit.list(access.listId, events.ACTIVITY_CREATED, row);
 
           // Fetch item text + assignee for push notifications
           const itemRow = await pool.query('SELECT text, assignee_id FROM list_items WHERE id = $1', [req.params.id]);
@@ -87,16 +93,19 @@ module.exports = (authenticateToken, sanitize, emit) => {
           // Resolve @mentions
           const handles = commentService.parseMentions(body);
           const mentionedUserIds = new Set();
+          // Only people who can open the list: a mention or a notice must not reveal a private one.
+          const audience = new Set(await listAudience(pool, access.listId));
           if (handles.length > 0) {
-            const members = await workspaceService.listMembers(pool, workspaceId);
+            const members = (await workspaceService.listMembers(pool, workspaceId)).filter((m) => audience.has(m.user_id));
             for (const member of members) {
               // Skip self-mentions
               if (member.user_id === req.user.id) continue;
 
               const emailLocal = member.email.split('@')[0].toLowerCase();
+              const nameHandle = (member.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
               const fullEmail  = member.email.toLowerCase();
 
-              if (handles.includes(emailLocal) || handles.includes(fullEmail)) {
+              if ((nameHandle && handles.includes(nameHandle)) || handles.includes(emailLocal) || handles.includes(fullEmail)) {
                 const mentionRow = await activityService.record(pool, {
                   workspaceId,
                   projectId,
@@ -105,10 +114,14 @@ module.exports = (authenticateToken, sanitize, emit) => {
                   target:  { itemId: Number(req.params.id), commentId: comment.id },
                   meta:    { mentionedUserId: member.user_id },
                 });
-                emit.workspace(workspaceId, events.ACTIVITY_CREATED, mentionRow);
+                emit.list(access.listId, events.ACTIVITY_CREATED, mentionRow);
                 mentionedUserIds.add(member.user_id);
 
                 try {
+                  await inbox.notify(pool, bus, {
+                    userId: member.user_id, actorId: req.user.id, workspaceId,
+                    itemId: Number(req.params.id), kind: 'mentioned', body: body.slice(0, 280),
+                  });
                   await notificationService.notifyMention(pool, {
                     mentionedUserId: member.user_id,
                     actorId: req.user.id,
@@ -124,7 +137,13 @@ module.exports = (authenticateToken, sanitize, emit) => {
           // Notify item assignee as a watcher; exclude if already @mentioned above
           // (notificationService still skips actor===recipient internally for the self-comment case)
           try {
-            const watcherIds = (assigneeId && !mentionedUserIds.has(assigneeId)) ? [assigneeId] : [];
+            const watcherIds = (assigneeId && audience.has(assigneeId) && !mentionedUserIds.has(assigneeId)) ? [assigneeId] : [];
+            for (const userId of watcherIds) {
+              await inbox.notify(pool, bus, {
+                userId, actorId: req.user.id, workspaceId,
+                itemId: Number(req.params.id), kind: 'commented', body: body.slice(0, 280),
+              });
+            }
             await notificationService.notifyComment(pool, {
               watcherIds,
               actorId: req.user.id,
@@ -152,6 +171,7 @@ module.exports = (authenticateToken, sanitize, emit) => {
       if (!owner) return res.status(404).json({ error: 'Comment not found' });
 
       const access = await getItemAccess(pool, owner.item_id, req.user.id);
+      if (!access.found) return res.status(404).json({ error: 'Item not found' });
 
       const isAuthor   = req.user.id === owner.user_id;
       const isListOwner = access.isOwner;
@@ -162,13 +182,12 @@ module.exports = (authenticateToken, sanitize, emit) => {
 
       await commentService.remove(pool, req.params.id);
 
-      if (access.listId) {
-        emit.list(access.listId, events.COMMENT_DELETED, {
-          listId:    access.listId,
-          itemId:    owner.item_id,
-          commentId: Number(req.params.id),
-        });
-      }
+      emit.list(access.listId, events.COMMENT_DELETED, {
+        listId:    access.listId,
+        itemId:    owner.item_id,
+        commentId: Number(req.params.id),
+      });
+      await broadcastItem({ pool, bus }, owner.item_id).catch((e) => console.error('comment count broadcast failed (non-fatal):', e));
 
       res.json({ success: true });
     } catch (e) {

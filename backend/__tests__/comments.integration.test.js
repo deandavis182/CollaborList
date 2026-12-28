@@ -227,7 +227,8 @@ describe('Comments router (real DB)', () => {
         .post(`/api/items/${itemId}/comments`)
         .set('Authorization', `Bearer ${tokenFor(ownerId, OWNER)}`)
         .send({ body: 'emit test' });
-      expect(emit.list).toHaveBeenCalledTimes(1);
+      // One comment event, plus the item refresh that carries its new comment count.
+      expect(emit.list.mock.calls.map((c) => c[1])).toEqual([expect.stringMatching(/^comment-/), 'items']);
       const [calledListId, eventName] = emit.list.mock.calls[0];
       expect(calledListId).toBe(listId);
       expect(eventName).toBe(events.COMMENT_CREATED);
@@ -293,7 +294,8 @@ describe('Comments router (real DB)', () => {
         .delete(`/api/comments/${commentByOwner.id}`)
         .set('Authorization', `Bearer ${tokenFor(ownerId, OWNER)}`);
       expect(r.status).toBe(200);
-      expect(emit.list).toHaveBeenCalledTimes(1);
+      // One comment event, plus the item refresh that carries its new comment count.
+      expect(emit.list.mock.calls.map((c) => c[1])).toEqual([expect.stringMatching(/^comment-/), 'items']);
       const [calledListId, eventName, payload] = emit.list.mock.calls[0];
       expect(calledListId).toBe(listId);
       expect(eventName).toBe(events.COMMENT_DELETED);
@@ -370,8 +372,8 @@ describe('Comments router (real DB)', () => {
 
     test('activity failure does not break the comment response', async () => {
       // We simulate this by checking that a successful comment on a workspace
-      // item still returns 201 even when emit.workspace might throw
-      emit.workspace.mockImplementationOnce(() => { throw new Error('socket down'); });
+      // item still returns 201 even when announcing the activity throws
+      emit.list.mockImplementation((_id, event) => { if (event === events.ACTIVITY_CREATED) throw new Error('socket down'); });
       const r = await request(app)
         .post(`/api/items/${wsItemId}/comments`)
         .set('Authorization', `Bearer ${tokenFor(ownerId, OWNER)}`)
@@ -381,18 +383,19 @@ describe('Comments router (real DB)', () => {
       expect(r.body.body).toBe('resilience test');
     });
 
-    test('workspace emit is called for workspace-linked item comment', async () => {
+    test('activity for a comment goes to the list, not the whole workspace', async () => {
       emit.workspace.mockClear();
+      emit.list.mockClear();
       const r = await request(app)
         .post(`/api/items/${wsItemId}/comments`)
         .set('Authorization', `Bearer ${tokenFor(ownerId, OWNER)}`)
         .send({ body: 'ws emit check' });
       expect(r.status).toBe(201);
-      // At least one workspace emit should have fired (for "commented")
-      expect(emit.workspace).toHaveBeenCalled();
-      const [calledWsId, eventName] = emit.workspace.mock.calls[0];
-      expect(calledWsId).toBe(wsId);
-      expect(eventName).toBe(events.ACTIVITY_CREATED);
+      // Only people who can open the list hear about it: the list may be private.
+      expect(emit.workspace).not.toHaveBeenCalled();
+      const activity = emit.list.mock.calls.filter((c) => c[1] === events.ACTIVITY_CREATED);
+      expect(activity).toHaveLength(1);
+      expect(activity[0][2]).toMatchObject({ workspace_id: wsId, verb: 'commented' });
     });
   });
 });

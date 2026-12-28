@@ -1,70 +1,66 @@
-# CollaborList 📋✨
+# CollaborList
 
-A modern, real-time collaborative list management application with user authentication and live synchronization.
+Shared lists that grow into projects when you need them. Built to be as quick as a paper grocery list for two people, and complete enough to run a team.
 
-🌐 **Live at:** [collaborlist.com](https://collaborlist.com)
+**Live at** [collaborlist.com](https://collaborlist.com)
 
-## Features
+## What it does
 
-- 🔐 **User Authentication** - Email/password registration and login
-- 🔄 **Real-time Collaboration** - Live updates across all connected users via WebSockets
-- 👥 **List Sharing** - Share lists with view or edit permissions
-- ⚡ **Optimistic UI** - Instant feedback with smart synchronization
-- 🎯 **Minimal Design** - Clean, responsive interface
-- 🐳 **Fully Containerized** - Docker Compose for easy deployment
-- 🔑 **Google OAuth Ready** - Infrastructure prepared for Google Sign-In
+**A list stays simple until you need more.** Every list is either a *checklist* (big rows, one tap to tick) or *tasks* (dates, people, boards). Switch at any time.
 
-## Tech Stack
+- **Shopping** sorts itself by aisle, takes a pasted recipe line by line, and suggests your regulars
+- **Type it the way you say it**: `Send invoice friday !high ~1h @maya #finance`, `Water plants every 3 days`
+- **Views**: list, board, calendar, and a timeline with dependencies. Filter, group, sort, and save the result for everyone
+- **Home and Plan my day**: what is due, what is late, and a day that fits your hours
+- **Focus**: one task, a timer, and the time logged for you
+- **Insights**: flow, open work, on-time rate, who finished what, when work happens. Print or export to CSV
+- **Workload**: hours per person per week against their capacity
+- **Goals** that follow the work, or a number you update
+- **Automations**: "When something moves to review, assign Priya and add the checklist"
+- **Templates**: groceries, chores, trips, moving house, parties, sprints, launches, onboarding, client projects
+- **Custom fields** with column totals, for budgets and guest lists
+- **Teams**: workspaces, roles, private lists, guests, invite links, comments with @mentions, activity, inbox
+- **Live and offline**: changes show for everyone at once, and keep working without a connection
+- **Installable** on phones, with push notifications, light and dark themes, and keyboard shortcuts (press `?`)
 
-- **Frontend**: React + Vite + Tailwind CSS + Socket.io Client
-- **Backend**: Node.js + Express + Socket.io + JWT Authentication
-- **Database**: PostgreSQL
-- **Deployment**: Docker + Docker Compose
+## Run it
 
-## Quick Start (Local Development)
-
-### Prerequisites
-- Docker and Docker Compose installed
-- Node.js 18+ (for local development without Docker)
-
-### 1. Clone the Repository
 ```bash
-git clone https://github.com/yourusername/collaborlist.git
-cd collaborlist
-```
-
-### 2. Configure Environment
-```bash
+git clone https://github.com/deandavis182/CollaborList.git
+cd CollaborList
 cp .env.example .env
+docker compose up -d --build
 ```
 
-### 3. Start with Docker Compose
+Open http://localhost:3000 and create an account. The backend sets up the database itself.
+
+### Try it with sample data
+
+This adds a two-person household and a nine-person studio. It only touches accounts ending in `@demo.test`, and their password is public, so keep it off a live server.
+
 ```bash
-docker-compose up -d
+docker compose exec backend node scripts/seed-demo.js
 ```
 
-The app will be available at:
-- Frontend: http://localhost:3000
-- Backend API: http://localhost:3001
+Sign in as `dean@demo.test` or `sam@demo.test` with `Demo1234`.
 
-### 3. Default Credentials
-For testing, you can register a new account or use:
-- Email: `test@example.com`
-- Password: `test123`
+### Work on the code
 
-## Project Structure
-
+```bash
+docker compose up -d postgres
+cd backend && npm install && DB_HOST=localhost DB_NAME=listapp DB_USER=listuser DB_PASSWORD=listpass JWT_SECRET=dev npm start
+cd frontend && npm install && API_URL=http://localhost:3001 npm run dev
 ```
-.
-├── backend/              # Node.js Express API with Socket.io
-├── frontend/             # React SPA with Tailwind
-├── database/             # PostgreSQL initialization
-├── docker-compose.yml    # Development setup
-├── docker-compose.traefik.yml  # Production with SSL
-├── .env.production.example      # Production config template
-├── deploy-simple.sh      # One-command deploy script
-└── DEPLOYMENT.md         # Deployment guide
-```
+
+| Tests | Command |
+|---|---|
+| Backend, no database needed | `cd backend && npm test` |
+| Backend against a real database | `cd backend && npm run test:integration` |
+| Frontend | `cd frontend && npm test` |
+
+The integration tests write to whichever database they are pointed at. Give them one of their own.
+
+[CLAUDE.md](CLAUDE.md) explains how the code is organised, [MIGRATIONS.md](MIGRATIONS.md) how the database changes, and [SECURITY.md](SECURITY.md) how access works.
 
 ## Deployment to Production
 
@@ -74,8 +70,8 @@ Deploy CollaborList with automatic HTTPS in under 5 minutes:
 
 1. **Clone on your server:**
 ```bash
-git clone https://github.com/yourusername/collaborlist.git
-cd collaborlist
+git clone https://github.com/deandavis182/CollaborList.git
+cd CollaborList
 ```
 
 2. **Configure environment:**
@@ -93,42 +89,14 @@ That's it! Your app will be live at `https://yourdomain.com` with automatic SSL 
 
 See [DEPLOYMENT.md](DEPLOYMENT.md) for detailed instructions and management commands.
 
-### Deploy to Cloud Platforms
-
-#### Heroku
-1. Install Heroku CLI
-2. Create `heroku.yml` in project root:
-```yaml
-build:
-  docker:
-    web: backend/Dockerfile
-    worker: frontend/Dockerfile
-```
-3. Deploy:
-```bash
-heroku create your-app-name
-heroku addons:create heroku-postgresql:mini
-git push heroku main
-```
-
-#### Railway/Render
-Both platforms support Docker Compose deployment:
-1. Connect your GitHub repository
-2. Add environment variables in dashboard
-3. Deploy automatically on push
-
-#### AWS/GCP/Azure
-Use their container services (ECS, Cloud Run, Container Instances) with the Docker images.
-
 ## Setting Up Google OAuth
 
-Google OAuth is already integrated into CollaborList! You just need to configure it with your Google Client ID.
+Optional. When it is configured, new accounts can only be created through Google; people with a password can still sign in with it.
 
 ### 1. Create a Google Cloud Project
 
 1. Go to [Google Cloud Console](https://console.cloud.google.com/)
 2. Create a new project or select existing
-3. Enable Google+ API
 
 ### 2. Configure OAuth Consent Screen
 
@@ -166,77 +134,17 @@ That's it! The Google Sign-In button will automatically work once you've set you
 - Automatic login flow
 - Account merging for existing email addresses
 
-## Environment Variables
+## Environment variables
 
-You only need **one `.env` file in the project root** for both development and production.
+One `.env` file in the project root. Start from `.env.example`, or `.env.production.example` for a server.
 
-### For Local Development
-Copy `.env.example` to `.env`:
-```bash
-cp .env.example .env
-```
-
-### For Production
-Copy `.env.production.example` to `.env`:
-```bash
-cp .env.production.example .env
-```
-
-Then edit `.env` with your values:
-```env
-# Required for production
-DOMAIN=collaborlist.com              # Your domain
-ACME_EMAIL=you@example.com          # For SSL certificates
-DB_PASSWORD=strong-password         # Database password
-JWT_SECRET=32-char-random-string    # JWT security
-
-# Optional (for Google Sign-In)
-GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
-```
-
-## API Endpoints
-
-### Authentication
-- `POST /api/auth/register` - Register new user
-- `POST /api/auth/login` - Login with email/password
-- `POST /api/auth/google` - Login with Google
-
-### Lists (Protected)
-- `GET /api/lists` - Get user's lists (owned + shared)
-- `POST /api/lists` - Create new list
-- `PUT /api/lists/:id` - Update list
-- `DELETE /api/lists/:id` - Delete list (owner only)
-
-### List Items (Protected)
-- `GET /api/lists/:listId/items` - Get list items
-- `POST /api/lists/:listId/items` - Add item
-- `PUT /api/items/:id` - Update item
-- `DELETE /api/items/:id` - Delete item
-
-### Sharing (Protected)
-- `POST /api/lists/:id/share` - Share list with user
-- `GET /api/lists/:id/shares` - Get list shares
-- `DELETE /api/lists/:listId/shares/:userId` - Remove share
-
-### WebSocket Events
-- `list-created` - New list created
-- `list-updated` - List updated
-- `list-deleted` - List deleted
-- `item-created` - Item added
-- `item-updated` - Item updated
-- `item-deleted` - Item removed
-- `list-shared` - List shared
-- `share-removed` - Share revoked
-
-## Security Considerations
-
-1. **Environment Variables**: Never commit `.env` files
-2. **JWT Secret**: Use strong, random string (minimum 32 characters)
-3. **Database Password**: Use strong passwords in production
-4. **HTTPS**: Always use SSL/TLS in production
-5. **CORS**: Configure appropriate origins in production
-6. **Rate Limiting**: Consider adding rate limiting for API endpoints
-7. **Input Validation**: Add validation for user inputs
+| Name | Needed | Purpose |
+|---|---|---|
+| `DOMAIN`, `ACME_EMAIL` | Production | Your address, and where Let's Encrypt sends notices |
+| `DB_PASSWORD` | Production | Database password |
+| `JWT_SECRET` | Yes | Signs sessions. 32 or more random characters. Changing it signs everyone out |
+| `GOOGLE_CLIENT_ID` | No | Google sign-in |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | No | Push notifications. Create a pair with `npx web-push generate-vapid-keys` |
 
 ## Backup and Recovery
 
@@ -266,55 +174,6 @@ docker-compose logs -f backend
 curl http://localhost:3001/api/health
 ```
 
-## Troubleshooting
-
-### Container Issues
-```bash
-# Restart all services
-docker-compose restart
-
-# Rebuild and restart
-docker-compose down
-docker-compose up -d --build
-```
-
-### Database Issues
-```bash
-# Reset database
-docker-compose down -v
-docker-compose up -d
-```
-
-### Port Conflicts
-If ports 3000 or 3001 are in use, update `docker-compose.yml`:
-```yaml
-ports:
-  - "8080:80"    # Frontend
-  - "8081:3001"  # Backend
-```
-
-## Contributing
-
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
-4. Push to the branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
-
-## About CollaborList
-
-CollaborList was built to make shared task management simple and seamless. Whether you're managing household chores, planning shopping trips, or coordinating team tasks, CollaborList keeps everyone in sync with real-time updates.
-
 ## License
 
-This project is open source and available under the [MIT License](LICENSE).
-
-## Support
-
-For issues, questions, or suggestions, please open an issue on [GitHub](https://github.com/yourusername/collaborlist).
-
----
-
-**CollaborList** - Built with ❤️ using React, Node.js, PostgreSQL, Socket.io, and Docker
-
-🌐 Visit us at [collaborlist.com](https://collaborlist.com)
+[MIT](LICENSE)

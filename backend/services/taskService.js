@@ -8,10 +8,11 @@ FROM list_items li
 JOIN lists l ON l.id = li.list_id
 LEFT JOIN projects p ON p.id = l.project_id
 WHERE li.assignee_id = $1
+  AND li.deleted_at IS NULL
   AND (
     l.user_id = $1
     OR EXISTS (SELECT 1 FROM list_shares ls WHERE ls.list_id = l.id AND ls.user_id = $1)
-    OR EXISTS (SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = p.workspace_id AND wm.user_id = $1)
+    OR (l.visibility = 'workspace' AND EXISTS (SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = p.workspace_id AND wm.user_id = $1))
   )
 ORDER BY li.due_date ASC NULLS LAST, li.created_at ASC
 LIMIT $2`,
@@ -28,9 +29,12 @@ FROM list_items li
 JOIN lists l ON l.id = li.list_id
 LEFT JOIN projects p ON p.id = l.project_id
 LEFT JOIN users u ON u.id = li.assignee_id
-WHERE l.user_id = $1
-   OR EXISTS (SELECT 1 FROM list_shares ls WHERE ls.list_id = l.id AND ls.user_id = $1)
-   OR EXISTS (SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = p.workspace_id AND wm.user_id = $1)
+WHERE li.deleted_at IS NULL
+  AND (
+    l.user_id = $1
+    OR EXISTS (SELECT 1 FROM list_shares ls WHERE ls.list_id = l.id AND ls.user_id = $1)
+    OR (l.visibility = 'workspace' AND EXISTS (SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = p.workspace_id AND wm.user_id = $1))
+  )
 ORDER BY li.due_date ASC NULLS LAST, li.created_at ASC
 LIMIT $2`,
     [userId, limit]

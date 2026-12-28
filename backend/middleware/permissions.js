@@ -1,4 +1,4 @@
-const ROLE_ORDER = { member: 1, admin: 2, owner: 3 };
+const ROLE_ORDER = { guest: 0, member: 1, admin: 2, owner: 3 };
 
 async function getWorkspaceRole(pool, workspaceId, userId) {
   const r = await pool.query(

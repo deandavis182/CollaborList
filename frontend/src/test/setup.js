@@ -12,3 +12,6 @@ if (typeof PointerEvent === 'undefined') {
   }
   global.PointerEvent = PointerEvent
 }
+
+// jsdom has no layout, so every media query reports "no match" (a desktop, light screen).
+window.matchMedia ||= (media) => ({ media, matches: false, addEventListener() {}, removeEventListener() {} })
